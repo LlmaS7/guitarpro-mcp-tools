@@ -21,6 +21,6 @@
   "description": "Local MCP tools for Guitar Pro 8 notation, audio-assisted transcription and score revision",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LlmaS7/Guitar-Pro-8-MCP.git"
+    "url": "git+https://github.com/LlmaS7/guitarpro-mcp-tools.git"
   }
 }
