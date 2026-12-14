@@ -1,4 +1,4 @@
-# Guitar Pro 8 MCP
+# Guitar Pro MCP Tools
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE)
 
@@ -17,8 +17,8 @@ A local MCP server for preparing, checking and revising Guitar Pro scores. Give 
 Use Node.js 22+ and Python 3.11+ on PATH. Python uses only the standard library. Guitar Pro 8 is optional for file operations. Launching the desktop app requires Windows and a local installation.
 
 ```sh
-git clone https://github.com/LlmaS7/Guitar-Pro-8-MCP.git
-cd Guitar-Pro-8-MCP
+git clone https://github.com/LlmaS7/Guitar-Pro-8-MCP.git guitarpro-mcp-tools
+cd guitarpro-mcp-tools
 npm ci
 npm run doctor
 ```

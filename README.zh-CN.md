@@ -1,4 +1,4 @@
-# Guitar Pro 8 MCP
+# Guitar Pro MCP Tools
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE)
 
@@ -17,8 +17,8 @@
 请安装 Node.js 22+ 和 Python 3.11+，并确保命令行能找到它们。Python 只用标准库。读写谱面无需安装 Guitar Pro。直接打开桌面程序需要 Windows 和本机安装的 Guitar Pro 8。
 
 ```sh
-git clone https://github.com/LlmaS7/Guitar-Pro-8-MCP.git
-cd Guitar-Pro-8-MCP
+git clone https://github.com/LlmaS7/Guitar-Pro-8-MCP.git guitarpro-mcp-tools
+cd guitarpro-mcp-tools
 npm ci
 npm run doctor
 ```
