@@ -1,0 +1,93 @@
+# Guitar Pro 8 MCP
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE)
+
+> **Upstream · 上游项目**  [sgabenov/gpt-plugin-guitarpro-tab-composer](https://github.com/sgabenov/gpt-plugin-guitarpro-tab-composer) · [4eef5c0](https://github.com/sgabenov/gpt-plugin-guitarpro-tab-composer/tree/4eef5c02749fbf69f5fe35e15015e79c7acf1f84)
+>
+> **GPT-6.3 Astra** carried out this rewrite in full, including implementation, testing and documentation. Designed for GPT-6.3 Astra and other models that can analyze audio through their host application.
+>
+> 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
+
+这是一个在本机运行的 MCP 服务。你可以把现有记谱或带时间戳的音符交给它，导出 Guitar Pro 乐谱，再按小节检查和修订。每次保存都会生成新的版本 ID 和文件。
+
+**音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。可选的 WAV 分析工具能找出能量突增的位置，帮助核对起音，但无法从波形中识别音高。纯文本 MCP 客户端也可以使用记谱工具。
+
+## 快速开始
+
+请安装 Node.js 22+ 和 Python 3.11+，并确保命令行能找到它们。Python 只用标准库。读写谱面无需安装 Guitar Pro。直接打开桌面程序需要 Windows 和本机安装的 Guitar Pro 8。
+
+```sh
+git clone https://github.com/LlmaS7/Guitar-Pro-8-MCP.git
+cd Guitar-Pro-8-MCP
+npm ci
+npm run doctor
+```
+
+自检会启动一个本地 stdio 客户端，列出 10 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
+
+**接入客户端。** 在仓库目录运行下列命令之一，将打印出的条目合并到客户端配置中。已有 `guitarpro` 条目时请替换旧条目，避免重复注册。重启客户端后，调用 `gp_status` 查看输入和输出目录。
+
+| 客户端配置格式 | 命令 |
+| --- | --- |
+| 含 `mcpServers` 的 JSON | `npm run --silent config` |
+| 含 `mcp_servers` 的 TOML | `npm run --silent config -- --toml` |
+
+两个命令只打印配置，不改动你的文件。配置使用绝对路径，移动仓库后请重新生成。可以在生成前设置以下环境变量，脚本会将它们写入打印出的条目。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `GP8_HOME` | 数据目录的绝对路径，包含 `inbox/` 和 `output/`。默认使用仓库根目录。 |
+| `GP8_EXE` | GuitarPro.exe 完整路径。未设置时检查 Program Files 和 Windows 文件关联。 |
+| `GP8_PYTHON` | Python 可执行文件。Windows 默认用 `python`，其他平台用 `python3`。 |
+
+## 用一个静音小节试运行
+
+调用 `gp_build` 并传入以下参数。将 `dryRun` 改成 false 即可保存。添加 `"svg": true` 可生成预览，添加 `"open": true` 可请求在 GP8 打开。
+
+```json
+{
+  "score": {
+    "title": "Silent check",
+    "bpm": 120,
+    "meter": [4, 4],
+    "tracks": [{ "name": "Guitar", "bars": [":1 r"] }]
+  },
+  "dryRun": true
+}
+```
+
+接下来，可以让客户端检查输入文件的第 1–4 小节，或比较某个版本与它的父版本。读取输入文件时只传 `inbox/` 内的文件名，读取已保存版本时使用 UUID。
+
+## 工具一览
+
+| 工具 | 用途 |
+| --- | --- |
+| `gp_status` | 检查目录、Python 和桌面程序。 |
+| `gp_inspect` | 读取谱面概览或最多 16 小节的节拍与音符细节。 |
+| `gp_audio_cues` | 在指定 WAV 时间段定位能量突增和接近削波的样本。 |
+| `gp_transcribe` | 将已听辨的 MIDI 音高和时间戳转成六线谱，列出待复核事件。 |
+| `gp_build` | 按轨编译单声部 alphaTex 小节，并回读导出的 GP 文件。 |
+| `gp_revise` | 按轨替换连续小节，或修改可编辑版本的曲名与速度。 |
+| `gp_compare` | 比较轨道概览，按小节查找音符、时值和部分演奏效果的变化。 |
+| `gp_tags` | 复制 GP 文件，直接修改 GPIF 中的标题、艺术家、专辑或轨名。 |
+| `gp_history` | 查找最近版本、父版本 ID 和可编辑状态。 |
+| `gp_open` | 校验输出文件后，通过 Windows 请求 GP8 打开。 |
+
+## 音频转写与使用边界
+
+1. 通过支持音频的客户端把录音交给模型。需要用波形复核时间时，再将 WAV 放入 `inbox/`。服务本身没有内置模型或音频上传接口。
+2. 调用 `gp_transcribe`，在 `input` 内传入 `title`、`bpm` 和 `tracks`。每轨包含 `name` 和按时间排序的 `events`。每个事件使用绝对毫秒数 `startMs`、`endMs`、实际发声的 MIDI 音高数组 `pitches` 和可选置信度 `confidence`（0–1）。同起止的音合并为和弦，其他重叠声部拆轨。没有事件的空档按休止处理。
+3. 用 `originMs` 指定首小节第一拍，`grid` 选 8、16 或 32。先设 `dryRun: true`，检查 `qa.review`、`reviewCount` 和 `maxErrorMs`。列表最多显示前 40 个待复核事件。保存前请对照录音确认不确定的音高。
+
+- 制谱和转写最多支持 8 轨、512 小节，每轨单声部，全曲固定拍号和速度。转写每轨最多 4096 个事件。指法算法只搜索有限候选，实际可演奏性仍需乐手判断。
+- 调弦从一弦开始。转写使用夹变调夹前的空弦 MIDI 值，制谱使用音名数组，纯五线谱可填 `[]`。小节开头显式写时值，弦品用 `品号.弦号`，延音重复同一品弦并加 `{t}`。轨号和小节号从 1 开始，每四分音符 960 ticks。
+- 可读取 16 MiB 以内的 GP、GP3–5、GPX、未压缩 MusicXML 和 alphaTex。已有 GP 文件可检查和修改元数据。逐小节修订仅支持本服务制谱、转写及其可编辑的后续版本。复杂效果可能无法完整解析。
+- WAV 支持 PCM 16/24/32 位和 float32，最大 128 MiB。默认分析 30 秒，单次最多 120 秒，分辨率 10 ms。噪声和打击乐也可能造成能量突增。
+- 保存时产生 GP 和 JSON，编译的乐谱另有 alphaTex 文件。JSON 可能含原始时间戳，请妥善保管。服务会校验已保存 GP 的哈希值，手工编辑时请换名另存到输入目录。
+- 适合在本地处理可信文件。客户端可能将工具结果交给模型提供商。每次操作的工作进程限时 30 秒。桌面状态 `sent_unconfirmed` 表示已发出请求，但未确认对应文件窗口。
+
+## 开发与署名
+
+运行 `npm test` 执行单元和 stdio 集成测试。Windows 下运行 `npm run doctor -- --launch` 可保存并打开一份静音谱。实际回放和模型听辨准确率需要另外评估。
+
+项目保留上游 MIT 许可与版权声明，SVG 渲染部分改编自 [score-artifacts.ts](https://github.com/sgabenov/gpt-plugin-guitarpro-tab-composer/blob/4eef5c02749fbf69f5fe35e15015e79c7acf1f84/src/score-artifacts.ts)。使用 [alphaTab](https://github.com/CoderLine/alphaTab)、[MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) 和 [Zod](https://github.com/colinhacks/zod)，各依赖沿用各自许可证。本项目独立维护，与 Arobas Music 和 OpenAI 无官方关联。

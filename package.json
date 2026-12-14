@@ -1,0 +1,26 @@
+{
+  "name": "guitar-pro-8-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "doctor": "node test/client.mjs",
+    "config": "node config.mjs"
+  },
+  "dependencies": {
+    "@coderline/alphatab": "1.8.4",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "zod": "4.4.3"
+  },
+  "description": "Local MCP tools for Guitar Pro 8 notation, audio-assisted transcription and score revision",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LlmaS7/Guitar-Pro-8-MCP.git"
+  }
+}
