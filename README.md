@@ -8,6 +8,13 @@
 >
 > 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
 
+> [!IMPORTANT]
+> **Music generation · 音乐生成限制 | 2026-12-15 18:23 (UTC+8)**
+>
+> In our tests, GPT-6.3 Astra declined to compose original music but could arrange public-domain scores. We could not confirm whether this restriction applies at the model level across all clients.
+>
+> 在本项目的测试中，GPT-6.3 Astra 拒绝创作原创音乐，但可以改编公版乐谱。尚无法确认这是否是模型层面的统一限制，或是否适用于所有客户端。
+
 A local MCP server for preparing, checking and revising Guitar Pro scores. Give it notation or timestamped notes, inspect the exported file, then revise just the bars that need attention. Each saved revision gets its own ID and files.
 
 **Where audio fits.** The host supplies audio to the model. The model identifies pitches and timings. This server maps those observations to strings and frets, measures timing errors and checks the exported score. An optional WAV analyzer locates energy rises for comparison. It cannot identify pitches. You can use all notation tools with a text-only MCP client.

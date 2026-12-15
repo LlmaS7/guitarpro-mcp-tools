@@ -8,6 +8,13 @@
 >
 > 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
 
+> [!IMPORTANT]
+> **Music generation · 音乐生成限制 | 2026-12-15 18:23 (UTC+8)**
+>
+> In our tests, GPT-6.3 Astra declined to compose original music but could arrange public-domain scores. We could not confirm whether this restriction applies at the model level across all clients.
+>
+> 在本项目的测试中，GPT-6.3 Astra 拒绝创作原创音乐，但可以改编公版乐谱。尚无法确认这是否是模型层面的统一限制，或是否适用于所有客户端。
+
 这是一个在本机运行的 MCP 服务。你可以把现有记谱或带时间戳的音符交给它，导出 Guitar Pro 乐谱，再按小节检查和修订。每次保存都会生成新的版本 ID 和文件。
 
 **音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。可选的 WAV 分析工具能找出能量突增的位置，帮助核对起音，但无法从波形中识别音高。纯文本 MCP 客户端也可以使用记谱工具。
