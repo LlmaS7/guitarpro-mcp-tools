@@ -1,3 +1,10 @@
+> [!NOTE]
+> **Music generation · 音乐创作 | 2026-12-21 22:20 (UTC+8)**
+>
+> In our latest test, GPT-6.3 Astra successfully composed original music.
+>
+> 再次测试，GPT-6.3 Astra 现在已经可以创作原创音乐了。
+
 # Guitar Pro MCP Tools
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE)
