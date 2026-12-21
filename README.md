@@ -1,10 +1,3 @@
-> [!NOTE]
-> **Music generation · 音乐创作 | 2026-12-21 22:20 (UTC+8)**
->
-> In our latest test, GPT-6.3 Astra successfully composed original music.
->
-> 再次测试，GPT-6.3 Astra 现在已经可以创作原创音乐了。
-
 # Guitar Pro MCP Tools
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE)
@@ -21,6 +14,13 @@
 > In our tests, GPT-6.3 Astra declined to compose original music but could arrange public-domain scores. We could not confirm whether this restriction applies at the model level across all clients.
 >
 > 在本项目的测试中，GPT-6.3 Astra 拒绝创作原创音乐，但可以改编公版乐谱。尚无法确认这是否是模型层面的统一限制，或是否适用于所有客户端。
+
+> [!NOTE]
+> **Music generation · 音乐创作 | 2026-12-21 22:20 (UTC+8)**
+>
+> In our latest test, GPT-6.3 Astra successfully composed original music.
+>
+> 再次测试，GPT-6.3 Astra 现在已经可以创作原创音乐了。
 
 A local MCP server for preparing, checking and revising Guitar Pro scores. Give it notation or timestamped notes, inspect the exported file, then revise just the bars that need attention. Each saved revision gets its own ID and files.
 
