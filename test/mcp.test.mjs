@@ -10,9 +10,9 @@ const input={title:'无声测试',bpm:100,tracks:[{name:'轨一',bars:[':1 r',':
 test('stdio acceptance',async t=>{
   const [a,b]=await Promise.all([connect(home),connect(home)])
   t.after(async()=>{await Promise.all([a.c.close(),b.c.close()]);fs.rmSync(home,{recursive:true,force:true})})
-  await t.test('all ten schemas have uniform array items',async()=>{
+  await t.test('all tool schemas have uniform array items',async()=>{
     const {tools}=await a.c.listTools()
-    assert.equal(tools.length,10)
+    assert.equal(tools.length,12)
     for(const tool of tools) assert.doesNotMatch(JSON.stringify(tool.inputSchema),/"items":\[/)
   })
   await t.test('invalid meter is rejected by both entry points',async()=>{
@@ -55,6 +55,7 @@ test('stdio acceptance',async t=>{
     await assert.rejects(b.call('gp_build',{score:input,extra:true}))
     fs.appendFileSync(y.files.gp,'changed')
     await assert.rejects(b.call('gp_inspect',{ref:y.id}),/changed/)
+    await assert.rejects(b.call('gp_revise',{id:y.id,bpm:110}),/changed/)
     assert.equal((await b.call('gp_inspect',{ref:x.id,count:1})).detail.length,1)
   })
   await t.test('timestamp input through actual SDK',async()=>{

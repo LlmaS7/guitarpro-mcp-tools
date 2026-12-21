@@ -37,7 +37,7 @@ npm ci
 npm run doctor
 ```
 
-The check starts a local stdio client, lists all ten tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
+The check starts a local stdio client, lists all twelve tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
 
 **Connect a client.** From the repository, run one of these commands and merge the printed entry into your client's settings. Replace an existing `guitarpro` entry to avoid duplicates. Restart the client and call `gp_status` to find the input and output folders.
 
@@ -78,6 +78,8 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 | --- | --- |
 | `gp_status` | Reports paths, Python and desktop availability. |
 | `gp_inspect` | Reads a score summary or up to 16 bars of beat and note data. |
+| `gp_render` | Exports a full mix or one track to a stereo WAV preview. |
+| `gp_mix` | Reads GP sound references and copies a score with volume or pan changes. |
 | `gp_audio_cues` | Finds energy rises and near-clipping samples in a WAV window. |
 | `gp_transcribe` | Converts observed MIDI pitches and timestamps to tablature with a review list. |
 | `gp_build` | Compiles single-voice alphaTex bars and checks a GP round trip. |
@@ -87,6 +89,14 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 | `gp_history` | Lists recent versions, parent IDs and editability. |
 | `gp_open` | Requests a Windows launch for a verified output ID. |
 
+## Drum tracks and WAV previews
+
+1. Add `{"type":"percussion","name":"Kit","bars":[":4 (36 38 42) r r r"]}` to `gp_build` alongside other one-bar tracks. This plays kick, snare and closed hi-hat together. Use numeric alphaTab articulations and omit tuning, capo and program. Check `midi` and `articulation` with `gp_inspect`, then use `gp_revise` for bar changes.
+2. Call `gp_mix` with `{"ref":"band.gp"}` or a saved ID to read sound names, paths, automation references and levels. Add `"edits":[{"track":1,"volume":12,"pan":6}]` for a copy. Both values use 0–16 with center pan 8. Writing requires an E56 channel strip with 16 parameters. It leaves sound definitions, effects and automation intact. Finish bar edits before mixing because mix copies have no rebuild manifest document.
+3. Call `gp_render` with `{"ref":"band.gp","mode":"preview"}`. Use the new ID as ref to hear an edited copy. Optional `track` solos one 1-based part, overriding mute and solo flags. The result reports the output path, duration, linear peak, clipped sample count, silence and SHA-256. Both tools support `dryRun:true` without writing files.
+
+Previews use alphaTab and bundled Sonivox SF2 at 44.1 kHz, stereo PCM16, up to 600 seconds within the worker timeout. Each WAV gets a unique name in `output/`. GP8 RSE effects and backing audio are excluded. Check native tone and playback separately in GP8.
+
 ## Transcription and limits
 
 1. Give the model the recording through an audio-capable client. For local timing checks, separately place a WAV in `inbox/`. The server has no model or audio upload endpoint.
@@ -95,7 +105,7 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 
 - Build and transcription support up to 8 tracks, 512 bars, one voice per track and a fixed meter and tempo. Transcription accepts 4,096 events per track. Fingering is a bounded search and may require player review.
 - String 1 comes first. Transcription uses open MIDI pitches before capo. Build uses pitch names or `[]` for a pitched staff. Use explicit durations, `fret.string` and `{t}` on repeated tied notes. Track and bar indices start at 1. A quarter note is 960 ticks.
-- Read GP, GP3–5, GPX, uncompressed MusicXML and alphaTex up to 16 MiB. External GP files support inspection and metadata edits. Bar edits require a build or transcription version or its editable descendants. Complex effects may be lost in interpretation.
+- Read GP, GP3–5, GPX, uncompressed MusicXML and alphaTex up to 16 MiB. External GP files support inspection, metadata edits and compatible mix edits. Bar edits require a build or transcription version or its editable descendants. Complex effects may be lost in interpretation.
 - WAV input supports PCM 16/24/32 and float32 up to 128 MiB. Analysis covers 30 seconds by default, up to 120 seconds per call, with 10 ms resolution. A rise in energy can come from noise or percussion.
 - Saved output includes GP and JSON, plus alphaTex for compiled scores. JSON can contain original timestamps. Keep files private as appropriate. Save manual edits to the inbox under a fresh name. The server checks stored GP hashes.
 - Use locally with trusted files. A client may send tool results to its model provider. Each request has a 30-second worker timeout. Desktop status `sent_unconfirmed` means the file window could not be verified.

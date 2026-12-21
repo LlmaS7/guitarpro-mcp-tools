@@ -1,3 +1,4 @@
+import {preview} from './preview.mjs'
 import {analyzeWav} from './wav.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -72,7 +73,7 @@ async function save(result,args,meta){
 
 export async function run(name,a){
   for(const d of [output,inbox]) fs.mkdirSync(d,{recursive:true})
-  if(name==='gp_status') return {version:'1.0.0',exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
+  if(name==='gp_status') return {version:'1.1.0',exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
     python:spawnSync(python,['-I','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}
   if(name==='gp_history'){
     const files=fs.readdirSync(output).filter(f=>/^[0-9a-f-]{36}\.json$/.test(f))
@@ -114,6 +115,7 @@ export async function run(name,a){
   if(name==='gp_revise'){
     const parent=JSON.parse(read(output,a.id+'.json'))
     if(!parent.doc) throw Error('Only build/transcribe revisions support bar editing')
+    if(hash(read(output,a.id+'.gp'))!==parent.sha256) throw Error('GP changed outside MCP. Place the edited file in inbox under a new name.')
     const doc=docSchema.parse(parent.doc)
     const seen=new Set()
     for(const c of a.edits){
@@ -132,6 +134,37 @@ export async function run(name,a){
     return save(compile(doc),a,{parent:a.id,edited:[...seen]})
   }
   const src=source(a.ref)
+  if(name==='gp_render'){
+    const {bytes,...info}=preview(src.score,a.track)
+    const result={...info,scoreSha256:hash(src.bytes),sha256:hash(bytes)}
+    if(!a.dryRun){
+      const file=path.join(output,randomUUID()+'.preview.wav')
+      const fd=fs.openSync(file,'wx')
+      try{
+        try{fs.writeFileSync(fd,bytes)}finally{fs.closeSync(fd)}
+        if(fs.statSync(file).size!==bytes.length) throw Error('Incomplete preview')
+      }catch(e){fs.rmSync(file,{force:true});throw e}
+      result.file=file
+    }
+    return result
+  }
+  if(name==='gp_mix'){
+    if(!src.path.toLowerCase().endsWith('.gp')) throw Error('Mix requires .gp')
+    const readMix=bytes=>JSON.parse(gpif(bytes,{readMix:true}).toString())
+    if(!a.edits.length) return {mix:readMix(src.bytes),sha256:hash(src.bytes)}
+    const bytes=gpif(src.bytes,{mix:a.edits})
+    const score=load(bytes)
+    for(const {track,pan,volume} of a.edits){
+      const info=score.tracks[track-1]?.playbackInfo
+      if(!info || (pan!==undefined && info.balance!==pan) || (volume!==undefined && info.volume!==volume))
+        throw Error('Mix did not survive round trip on track '+track)
+    }
+    if(!isDeepStrictEqual(summary(src.score),summary(score)) ||
+       !isDeepStrictEqual(detail(src.score,1,src.score.masterBars.length),detail(score,1,score.masterBars.length)))
+      throw Error('Unexpected notation changes')
+    const mix=readMix(bytes)
+    return {...await save({score,bytes},a,{parent:a.ref,originalSha256:hash(src.bytes),mixEdits:a.edits}),mix}
+  }
   if(name==='gp_open') return {file:src.path,desktop:await openDesktop(src.path)}
   if(name==='gp_inspect'){
     const out={...summary(src.score),sha256:hash(src.bytes)}

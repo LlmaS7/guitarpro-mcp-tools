@@ -5,18 +5,28 @@ export const bar=z.string().trim().min(1).max(3000).regex(/^[^\\|<>"\x00-\x1f]+$
 export const docSchema=z.strictObject({
   title:label,bpm:z.int().min(20).max(300),
   meter:meterSchema,
-  tracks:z.array(z.strictObject({
+  tracks:z.array(z.union([z.strictObject({
+    type:z.literal('percussion').describe('Drums: numeric alphaTab articulations, e.g. :4 (36 38 42) r r r'),
+    name:label,bars:z.array(bar).min(1).max(512)
+  }),z.strictObject({
     name:label,program:z.int().min(0).max(127).default(25).describe('Zero-based GM program'),
     tuning:z.array(z.string().regex(/^[A-G]#?[0-8]$/)).max(8).default(['E4','B3','G3','D3','A2','E2']).describe('String 1 first. [] for pitched staff without tab'),
     capo:z.int().min(0).max(12).default(0),
     bars:z.array(bar).min(1).max(512)
-  })).min(1).max(8)
+  })])).min(1).max(8)
 })
 export const load=bytes=>importer.ScoreLoader.loadScoreFromBytes(bytes)
 export function summary(s){
   return {title:s.title,artist:s.artist,bpm:s.tempo,bars:s.masterBars.length,
     tracks:s.tracks.map((t,i)=>({track:i+1,name:t.name,program:t.playbackInfo.program,
+      percussion:t.staves.some(st=>st.isPercussion)||undefined,
       staves:t.staves.map(st=>({tuning:st.tuning,capo:st.capo}))}))}
+}
+function pitch(t,st,n){
+  if(!st.isPercussion) return {midi:n.realValue}
+  const index=n.percussionArticulation
+  const art=t.percussionArticulations[index]
+  return {midi:art?.outputMidiNumber??index,articulation:art?.id??index,drum:art?.elementType}
 }
 export function detail(s,start,count,track){
   if(start>s.masterBars.length || track>s.tracks.length) throw Error('Bar or track outside score')
@@ -33,7 +43,7 @@ export function detail(s,start,count,track){
           row.voices.push({track:j+1,staff:k+1,voice:v+1,beats:voice.beats.map(d=>({
             tick:d.playbackStart,ticks:d.playbackDuration,dynamic:d.dynamics,
             notes:d.notes.map(n=>({
-              midi:n.realValue,string:n.string>0?st.tuning.length+1-n.string:undefined,
+              ...pitch(t,st,n),string:n.string>0?st.tuning.length+1-n.string:undefined,
               fret:n.fret>=0?n.fret:undefined,tie:n.isTieDestination||undefined,
               pm:n.isPalmMute||undefined,ring:n.isLetRing||undefined,
               dead:n.isDead||undefined,hammer:n.isHammerPullOrigin||undefined,
@@ -57,12 +67,13 @@ export function compile(raw){
   const lines=['\\title "'+title+'" \\tempo '+bpm+' .']
   for(const [ti,t] of tracks.entries()){
     if(t.bars.length!==tracks[0].bars.length) throw Error('Track '+(ti+1)+' bar count differs')
-    if(!t.tuning.length && t.capo) throw Error('Capo requires strings')
+    if(t.capo && !t.tuning.length) throw Error('Capo requires strings')
     for(const [i,x] of t.bars.entries()){
       if(x.includes('//') || x.includes('/*')) throw Error('Inline comments are unsupported')
       if(!/^:(1|2|4|8|16|32|64)\s/.test(x)) throw Error('Track '+(ti+1)+' bar '+(i+1)+' needs explicit :duration')
     }
-    lines.push('\\track "'+t.name+'" \\instrument '+t.program+' \\tuning '+(t.tuning.length?'('+t.tuning.join(' ')+')':'none')+' \\capo '+t.capo+' .')
+    if(t.type==='percussion') lines.push('\\track "'+t.name+'" \\instrument percussion .')
+    else lines.push('\\track "'+t.name+'" \\instrument '+t.program+' \\tuning '+(t.tuning.length?'('+t.tuning.join(' ')+')':'none')+' \\capo '+t.capo+' .')
     lines.push('\\ts '+meter.join(' ')+' '+t.bars.join(' | '))
   }
   const tex=lines.join('\n')
@@ -82,7 +93,9 @@ export function compile(raw){
   const warnings=[]
   for(const [i,t] of s.tracks.entries()){
     const st=t.staves[0],input=tracks[i]
-    if(!same(st.tuning,input.tuning.map(midi)) || st.capo!==input.capo || t.playbackInfo.program!==input.program || t.name!==input.name)
+    const drums=input.type==='percussion'
+    if(st.isPercussion!==drums || t.name!==input.name || (!drums &&
+      (!same(st.tuning,input.tuning.map(midi)) || st.capo!==input.capo || t.playbackInfo.program!==input.program)))
       throw Error('Track '+(i+1)+' tuning, capo, name or program was altered by the parser')
     let previousBeat
     for(const [j,b] of st.bars.entries()){
@@ -93,6 +106,12 @@ export function compile(raw){
       const notes=beats.flatMap(d=>d.notes)
       if((input.bars[j].match(/\{[^}]*\bt\b[^}]*\}/g)??[]).length!==notes.filter(n=>n.isTieDestination&&n.tieOrigin).length)
         throw Error(where+' invalid tie')
+      if(drums){
+        const hits=input.bars[j].replace(/\{[^}]*\}/g,'').replace(/:\d+/g,'')
+        const requested=(hits.match(/\d+/g)??[]).map(Number)
+        if(!same(requested,notes.map(n=>pitch(t,st,n).articulation)))
+          throw Error(where+' use numeric percussion articulations')
+      }
       // alphaTab may silently replace a tied fret by the origin's fret.
       if(st.tuning.length){
         const requested=[...input.bars[j].matchAll(/(?:^|[\s(])(\d+)\.(\d+)(?=[\s){.]|$)/g)]
