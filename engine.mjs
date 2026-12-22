@@ -73,7 +73,7 @@ async function save(result,args,meta){
 
 export async function run(name,a){
   for(const d of [output,inbox]) fs.mkdirSync(d,{recursive:true})
-  if(name==='gp_status') return {version:'1.1.0',exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
+  if(name==='gp_status') return {version:'1.2.0',exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
     python:spawnSync(python,['-I','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}
   if(name==='gp_history'){
     const files=fs.readdirSync(output).filter(f=>/^[0-9a-f-]{36}\.json$/.test(f))
@@ -133,8 +133,34 @@ export async function run(name,a){
     if(!seen.size && !a.bpm && !a.title) throw Error('No changes requested')
     return save(compile(doc),a,{parent:a.id,edited:[...seen]})
   }
+  if(name==='gp_listen'){
+    if(a.folder==='output'&&!/^[0-9a-f-]{36}\.(preview|gp8)\.wav$/i.test(a.file)) throw Error('Expected render basename')
+    const bytes=read(a.folder==='inbox'?inbox:output,a.file,128*1024**2)
+    return {file:a.file,sha256:hash(bytes),clipBits:16,...analyzeWav(bytes,a,true)}
+  }
   const src=source(a.ref)
   if(name==='gp_render'){
+    if(a.mode==='gp8'){
+      if(a.track||!src.path.toLowerCase().endsWith('.gp')) throw Error('Desktop export requires a whole .gp score')
+      const exe=findExecutable()
+      if(!exe) throw Error('Windows Guitar Pro 8 is required')
+      const meta={mode:'gp8',source:'Guitar Pro 8 desktop',nativeRse:null,scoreSha256:hash(src.bytes)}
+      if(a.dryRun) return {...meta,dryRun:true,exe}
+      const stem=path.join(output,randomUUID()),copy=stem+'.gp',file=stem+'.gp8.wav'
+      fs.writeFileSync(copy,src.bytes,{flag:'wx'})
+      try{
+        const r=spawnSync(process.env.GP8_PWSH||'pwsh.exe',['-NoProfile','-NonInteractive','-File',
+          path.join(import.meta.dirname,'gp8.ps1'),exe,copy,file],{timeout:105000,windowsHide:true,encoding:'utf8'})
+        if(r.error?.code==='ENOENT') throw Error('Install PowerShell 7 or set GP8_PWSH to pwsh.exe')
+        if(r.error) throw r.error
+        if(r.status!==0) throw Error('GP8 desktop export failed: '+r.stderr.slice(0,650))
+        const bytes=read(output,path.basename(file),128*1024**2)
+        if(bytes.readUInt32LE(4)+8!==bytes.length) throw Error('Incomplete desktop WAV')
+        const t=analyzeWav(bytes,{durationMs:1000000})
+        return {...meta,file,sha256:hash(bytes),durationMs:t.totalMs,sampleRate:t.sampleRate,channels:t.channels,
+          peakDbFS:t.peakDbFS,silent:t.peakDbFS===null,nearClipSamples:t.nearClipSamples}
+      }finally{fs.rmSync(copy,{force:true})}
+    }
     const {bytes,...info}=preview(src.score,a.track)
     const result={...info,scoreSha256:hash(src.bytes),sha256:hash(bytes)}
     if(!a.dryRun){

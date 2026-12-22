@@ -37,7 +37,7 @@ npm ci
 npm run doctor
 ```
 
-The check starts a local stdio client, lists all twelve tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
+The check starts a local stdio client, lists all 13 tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
 
 **Connect a client.** From the repository, run one of these commands and merge the printed entry into your client's settings. Replace an existing `guitarpro` entry to avoid duplicates. Restart the client and call `gp_status` to find the input and output folders.
 
@@ -78,7 +78,8 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 | --- | --- |
 | `gp_status` | Reports paths, Python and desktop availability. |
 | `gp_inspect` | Reads a score summary or up to 16 bars of beat and note data. |
-| `gp_render` | Exports a full mix or one track to a stereo WAV preview. |
+| `gp_render` | Creates an offline WAV preview or exports a whole score through GP8 on Windows. |
+| `gp_listen` | Returns a WAV excerpt as MCP audio with timing and level measurements. |
 | `gp_mix` | Reads GP sound references and copies a score with volume or pan changes. |
 | `gp_audio_cues` | Finds energy rises and near-clipping samples in a WAV window. |
 | `gp_transcribe` | Converts observed MIDI pitches and timestamps to tablature with a review list. |
@@ -95,7 +96,17 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 2. Call `gp_mix` with `{"ref":"band.gp"}` or a saved ID to read sound names, paths, automation references and levels. Add `"edits":[{"track":1,"volume":12,"pan":6}]` for a copy. Both values use 0–16 with center pan 8. Writing requires an E56 channel strip with 16 parameters. It leaves sound definitions, effects and automation intact. Finish bar edits before mixing because mix copies have no rebuild manifest document.
 3. Call `gp_render` with `{"ref":"band.gp","mode":"preview"}`. Use the new ID as ref to hear an edited copy. Optional `track` solos one 1-based part, overriding mute and solo flags. The result reports the output path, duration, linear peak, clipped sample count, silence and SHA-256. Both tools support `dryRun:true` without writing files.
 
-Previews use alphaTab and bundled Sonivox SF2 at 44.1 kHz, stereo PCM16, up to 600 seconds within the worker timeout. Each WAV gets a unique name in `output/`. GP8 RSE effects and backing audio are excluded. Check native tone and playback separately in GP8.
+Previews use alphaTab and bundled Sonivox SF2 at 44.1 kHz, stereo PCM16, up to 600 seconds within the worker timeout. Each WAV gets a unique name in `output/`. GP8 RSE effects and backing audio are excluded. Use desktop export to check the score’s own sound settings.
+
+## Listen to a GP8 export (1.2.0)
+
+1. On Windows, install PowerShell 7 and put `pwsh.exe` on PATH or set `GP8_PWSH` to its absolute path. Close Guitar Pro and place a trusted score in `inbox/band.gp`.
+2. Call `gp_render` with `{"ref":"band.gp","mode":"gp8"}`. This opens a temporary copy in GP8 and drives its export dialog. Leave the desktop unlocked and the window unobstructed. Allow 120 seconds in the client. Desktop mode accepts whole .gp scores only. A dry run checks the score and GP8 executable without opening the UI.
+3. Pass just the filename from the returned path to `gp_listen`, for example `{"file":"<uuid>.gp8.wav","startMs":2000,"durationMs":4000}`. The same tool accepts preview files, or `{"folder":"inbox","file":"take.wav"}` for your own recording.
+
+The host receives the selected audio as PCM16 plus measurements. Use an audio-capable client. Clips default to 4 seconds and allow 50–10000 ms, capped at 2,205,000 PCM bytes. Use shorter windows for high sample rates. WAV inputs are limited to 128 MiB.
+
+Desktop automation is experimental. Tested on a Simplified Chinese GP8 installation. English labels are also recognized. UI changes or focus loss can interrupt export. Disable selection, separate tracks, count-in and metronome before retrying. Native export follows the score’s RSE or MIDI settings. `nativeRse: null` means the engine was not independently verified. No fallback to SF2 occurs on failure.
 
 ## Transcription and limits
 

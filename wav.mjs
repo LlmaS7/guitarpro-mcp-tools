@@ -1,5 +1,5 @@
 // Windowed energy detector, independent of the model's pitch estimates.
-export function analyzeWav(data,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7}={}){
+export function analyzeWav(data,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7}={},includeAudio=false){
   const tag=i=>data.toString('ascii',i,i+4)
   if(tag(0)!=='RIFF'||tag(8)!=='WAVE') throw Error('Expected RIFF WAVE')
   let fmt,offset,length
@@ -42,7 +42,23 @@ export function analyzeWav(data,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7
     if(levels[i]>gate&&db>=riseDb&&ms-(events.at(-1)?.ms??-Infinity)>=minGapMs)
       events.push({ms,riseDb:Math.round(db)})
   }
-  return {sampleRate:hz,channels,bits,totalMs:Math.round(frames*1000/hz),startMs,endMs:Math.round(end*1000/hz),
+  let audio
+  if(includeAudio){
+    const size=(end-first)*channels*2
+    if(size>2205000) throw Error('Clip too large. Use a shorter durationMs')
+    const out=Buffer.alloc(44+size)
+    out.write('RIFF');out.writeUInt32LE(size+36,4);out.write('WAVEfmt ',8)
+    out.writeUInt32LE(16,16);out.writeUInt16LE(1,20);out.writeUInt16LE(channels,22)
+    out.writeUInt32LE(hz,24);out.writeUInt32LE(hz*channels*2,28)
+    out.writeUInt16LE(channels*2,32);out.writeUInt16LE(16,34)
+    out.write('data',36);out.writeUInt32LE(size,40)
+    for(let i=44,j=offset+first*stride;i<out.length;i+=2,j+=bits/8){
+      const x=type===3?data.readFloatLE(j):data.readIntLE(j,bits/8)/2**(bits-1)
+      out.writeInt16LE(Math.max(-32768,Math.min(32767,Math.round(x*32768))),i)
+    }
+    audio=out.toString('base64')
+  }
+  return {...(audio?{audio}:{}),sampleRate:hz,channels,bits,totalMs:Math.round(frames*1000/hz),startMs,endMs:Math.round(end*1000/hz),
     peakDbFS:peak?Number((20*Math.log10(peak)).toFixed(2)):null,nearClipSamples:clipped,
     candidateCount:events.length,candidates:events.slice(0,160),resolutionMs:10,
     note:'Energy rises only. Window start is not counted. Verify against audio; these are not inferred notes or beats.'}
