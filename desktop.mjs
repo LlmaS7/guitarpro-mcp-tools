@@ -16,7 +16,7 @@ export function findExecutable(){
   try{
     const reg=join(process.env.SystemRoot||'C:\\Windows','System32','reg.exe')
     const out=execFileSync(reg,['query','HKCR\\Guitar Pro 8.AssocFile.gp\\shell\\open\\command','/ve'],
-      {encoding:'utf8',windowsHide:true,timeout:1500})
+      {encoding:'utf8',windowsHide:true,timeout:1500,stdio:['ignore','pipe','pipe']})
     const candidate=out.match(/"([A-Z]:\\[^"\r\n]*\\GuitarPro\.exe)"/i)?.[1]
     if(candidate&&existsSync(candidate)) return candidate
   }catch{ /* Desktop integration is optional. */ }

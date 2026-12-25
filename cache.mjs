@@ -9,12 +9,22 @@ import {analyzeWav} from './wav.mjs'
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const digest=/^[a-f0-9]{64}$/
 const metadata=/^\.gp-(render|ranges)-([a-f0-9]{64})\.json$/
-const home=path.resolve(process.env.GP8_HOME||import.meta.dirname)
-const inbox=path.join(home,'inbox'), output=path.join(home,'output')
 const python=process.env.GP8_PYTHON||(process.platform==='win32'?'python':'python3')
 
 function check(ok,what){
   if(!ok) throw Error('Unsafe, changed or unverified cache input: '+what)
+}
+
+// Windows TEMP often uses an 8.3 alias. Verify every ancestor without following
+// links, then use the full spelling for all subsequent path comparisons.
+function cacheRoot(){
+  const root=path.resolve(process.env.GP8_HOME||import.meta.dirname)
+  for(let dir=root;;dir=path.dirname(dir)){
+    const st=fs.lstatSync(dir)
+    check(st.isDirectory()&&!st.isSymbolicLink(),dir)
+    if(dir===path.dirname(dir)) break
+  }
+  return fs.realpathSync.native(root)
 }
 
 function clean(args){
@@ -22,7 +32,9 @@ function clean(args){
   const refs=[...new Set(args.slice(apply?1:0))]
   if(!refs.length||refs.some(x=>x.startsWith('-')))
     throw Error('Usage: npm run cache -- [--apply] <inbox.gp | output-UUID> ...')
-  for(const dir of [home,inbox,output])
+  const home=cacheRoot()
+  const inbox=path.join(home,'inbox'),output=path.join(home,'output')
+  for(const dir of [inbox,output])
     check(fs.lstatSync(dir).isDirectory()&&!path.relative(dir,fs.realpathSync.native(dir)),dir)
 
   // Snapshot only ordinary, single-link files. Recheck the plan before unlinking.
@@ -124,6 +136,7 @@ function clean(args){
     totalBytes+=size+bytes
   }
   if(apply){
+    check(cacheRoot()===home,'data directory')
     check(JSON.stringify([listing(output),listing(inbox)])===JSON.stringify([names,inputs]),'directory contents')
     for(const file of stamps.keys()) regular(file)
     for(const name of files){

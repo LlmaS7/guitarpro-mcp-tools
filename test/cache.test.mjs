@@ -66,11 +66,26 @@ test('local cache maintenance with silent scores',async t=>{
     assert.deepEqual(single.files,[])
     plan=read(...refs)
     assert.equal(plan.dryRun,true)
+    assert.equal(plan.output,fs.realpathSync.native(output))
     assert.equal(plan.sharedRenders,1)
     const expected=[full.file,part.file,native.file,nativeSolo.file,out(solo.clips[0].file)].map(f=>path.basename(f))
     assert.deepEqual(plan.files.filter(x=>x.endsWith('.wav')).sort(),expected.sort())
     assert.equal(plan.totalBytes,plan.files.reduce((n,name)=>n+fs.statSync(out(name)).size,0))
     assert.deepEqual(fs.readdirSync(output),before)
+  })
+  await t.test('reject a linked data root even when its target is a valid cache',t=>{
+    const link=path.join(home,'linked-root')
+    try{fs.symlinkSync(home,link,process.platform==='win32'?'junction':'dir')}catch(e){
+      if(['EPERM','EACCES','ENOTSUP'].includes(e.code)) return t.skip('Links unavailable: '+e.code)
+      throw e
+    }
+    try{
+      const result=spawnSync(process.execPath,[path.resolve(import.meta.dirname,'../cache.mjs'),'--apply',...refs],
+        {env:{...process.env,GP8_HOME:link},encoding:'utf8',windowsHide:true})
+      assert.equal(result.status,1)
+      assert.match(result.stderr,/Unsafe, changed or unverified/)
+      assert.deepEqual(fs.readdirSync(output),before)
+    }finally{fs.unlinkSync(link)}
   })
   await t.test('reject linked audio before deleting anything',t=>{
     const link=out('linked.wav')
