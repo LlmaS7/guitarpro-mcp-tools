@@ -21,7 +21,7 @@ export function analyzeWav(data,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7
   if(first>=frames) throw Error('Start beyond end of audio')
   const end=Math.min(frames,first+Math.ceil(durationMs*hz/1000))
   const hop=Math.round(.01*hz),levels=[]
-  let peak=0,clipped=0
+  let peak=0,clipped=0,power=0
   for(let i=first;i<end;i+=hop){
     const stop=Math.min(i+hop,end)
     let sum=0
@@ -32,6 +32,7 @@ export function analyzeWav(data,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7
       if(Math.abs(x)>=.9999) clipped++
       sum+=x*x
     }
+    power+=sum
     levels.push(10*Math.log10(1e-12+sum/((stop-i)*channels)))
   }
   const events=[]
@@ -59,6 +60,7 @@ export function analyzeWav(data,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7
     audio=out.toString('base64')
   }
   return {...(audio?{audio}:{}),sampleRate:hz,channels,bits,totalMs:Math.round(frames*1000/hz),startMs,endMs:Math.round(end*1000/hz),
+    rmsDbFS:power?Number((10*Math.log10(power/((end-first)*channels))).toFixed(2)):null,
     peakDbFS:peak?Number((20*Math.log10(peak)).toFixed(2)):null,nearClipSamples:clipped,
     candidateCount:events.length,candidates:events.slice(0,160),resolutionMs:10,
     note:'Energy rises only. Window start is not counted. Verify against audio; these are not inferred notes or beats.'}

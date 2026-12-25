@@ -1,6 +1,10 @@
-param([string]$exe,[string]$score,[string]$file)
+﻿param([string]$exe,[string]$score,[string]$file)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
+# Keep independent MCP workers from starting overlapping UI sessions.
+$lock=[Threading.Mutex]::new($false,'Local\GuitarProMcpDesktopExport')
+try { $owned=$lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
+if(!$owned){throw 'GP8 desktop export already in progress'}
 if(Get-Process GuitarPro -ErrorAction SilentlyContinue){throw 'Close Guitar Pro before desktop export'}
 if(Test-Path -LiteralPath $file){throw 'Output already exists'}
 Add-Type -TypeDefinition @'
@@ -29,7 +33,7 @@ function Click-GP($e,$target=0){
  $xy=($pt -band 65535) + (($pt -shr 32) -shl 16)
  $null=[GPWin]::PostMessage($h,513,1,$xy)
  $null=[GPWin]::PostMessage($h,514,0,$xy)
- Start-Sleep -Milliseconds 700
+ Start-Sleep -Milliseconds 110
 }
 
 $proc=Start-Process -FilePath $exe -ArgumentList '--open',('"'+$score+'"') -WindowStyle Normal -PassThru
@@ -45,28 +49,32 @@ try{
  $u=[Windows.Automation.AutomationElement]
  $all=[Windows.Automation.Condition]::TrueCondition
  $null=[GPWin]::SetWindowPos($proc.MainWindowHandle,[IntPtr]::Zero,120,80,1080,760,64)
- Start-Sleep -Milliseconds 600
+ Start-Sleep -Milliseconds 250
  $w=$u::FromHandle($proc.MainWindowHandle)
- Start-Sleep -Milliseconds 1600
+ Start-Sleep -Milliseconds 420
  function Get-Action($pat){
-   for($j=0;$j -lt 4;$j++){
+   for($j=0;$j -lt 8;$j++){
      $hit=$w.FindAll('Descendants',$all) | Select-Object -First 40 | Where-Object {$_.Current.Name -match $pat} | Select-Object -First 1
      if($hit){return $hit}
-     if($pat.StartsWith('导出')){Expand-Menu $items[1]}
-     Start-Sleep -Milliseconds 350
+     if($j -eq 4 -and $pat.StartsWith('导出')){Expand-Menu $items[1]}
+     Start-Sleep -Milliseconds 180
    }
    throw "Missing $pat"
  }
-function Expand-Menu($item){$item.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand();Start-Sleep -Milliseconds 600}
+function Expand-Menu($item){$item.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand();Start-Sleep -Milliseconds 140}
 $items=$w.FindAll('Descendants',$all)
 if($items[1].Current.Name -notmatch '^(文档|File)$'){throw 'Menu unavailable'}
  Expand-Menu $items[1]
  Expand-Menu (Get-Action '导出|匯出|Export')
  Click-GP (Get-Action '^音频|^Audio')
- Start-Sleep -Milliseconds 900
- $hw=[GPWin]::GetLastActivePopup($proc.MainWindowHandle)
- Start-Sleep -Milliseconds 700; $dlg=$u::FromHandle($hw)
- if($dlg.Current.ClassName -ne 'gp::gui::AudioExportDialog'){throw 'Expected audio export dialog'}
+ for($j=0;$j -lt 40;$j++){
+   Start-Sleep -Milliseconds 120
+   $hw=[GPWin]::GetLastActivePopup($proc.MainWindowHandle)
+   if($hw -eq $proc.MainWindowHandle){continue}
+   $dlg=$u::FromHandle($hw)
+   if($dlg.Current.ClassName -eq 'gp::gui::AudioExportDialog'){break}
+ }
+ if($dlg.Current.ProcessId -ne $proc.Id -or $dlg.Current.ClassName -ne 'gp::gui::AudioExportDialog'){throw 'Expected audio export dialog'}
  $els=$dlg.FindAll('Descendants',$all)
 $combo=$els|Where-Object {$_.Current.AutomationId -like '*.fileTypesComboBox'}
 $wav=$els|Where-Object {$_.Current.Name -eq 'WAV'}
@@ -87,7 +95,7 @@ $wav=$els|Where-Object {$_.Current.Name -eq 'WAV'}
    if($new -ne $hw -and $new -ne $proc.MainWindowHandle){break}
  }
  $save=$u::FromHandle($new)
- Start-Sleep -Milliseconds 550
+ Start-Sleep -Milliseconds 250
  if($save.Current.ProcessId -ne $proc.Id -or $save.Current.ClassName -ne '#32770' -or $save.Current.Name -notmatch 'WAV'){throw "Expected WAV save dialog, got $($save.Current.Name)"}
  $controls=$save.FindAll('Descendants',$all)
  $edit=$controls|Where-Object {$_.Current.AutomationId -eq '1001' -and $_.Current.ClassName -eq 'Edit'}
@@ -100,8 +108,8 @@ $wav=$els|Where-Object {$_.Current.Name -eq 'WAV'}
  $button=$controls|Where-Object {$_.Current.AutomationId -eq '1' -and $_.Current.ClassName -eq 'Button'}
  if(!$button.Current.NativeWindowHandle -or $button.Current.ProcessId -ne $proc.Id){throw 'Missing Save button'}
  $null=[GPWin]::PostMessage([IntPtr]$button.Current.NativeWindowHandle,245,0,0)
- for($i=0;$i -lt 150;$i++){
-   Start-Sleep -Milliseconds 400
+ for($i=0;$i -lt 300;$i++){
+   Start-Sleep -Milliseconds 200
    if(Test-Path -LiteralPath $file){
      try{$f=[IO.File]::Open($file,'Open','Read','None')}catch{continue}
      $size=$f.Length
@@ -113,5 +121,5 @@ $wav=$els|Where-Object {$_.Current.Name -eq 'WAV'}
  throw 'WAV export timeout'
 }finally{
  $proc.Refresh()
- if(!$proc.HasExited -and $proc.MainWindowTitle -eq $title -and [GPWin]::GetLastActivePopup($proc.MainWindowHandle) -eq $proc.MainWindowHandle){$null=$proc.CloseMainWindow()}
+ if(!$proc.HasExited -and $proc.MainWindowTitle -eq $title -and [GPWin]::GetLastActivePopup($proc.MainWindowHandle) -eq $proc.MainWindowHandle){$null=$proc.CloseMainWindow(); $null=$proc.WaitForExit(3000)}
 }

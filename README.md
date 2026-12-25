@@ -37,7 +37,7 @@ npm ci
 npm run doctor
 ```
 
-The check starts a local stdio client, lists all 13 tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
+The check starts a local stdio client, lists all fifteen tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
 
 **Connect a client.** From the repository, run one of these commands and merge the printed entry into your client's settings. Replace an existing `guitarpro` entry to avoid duplicates. Restart the client and call `gp_status` to find the input and output folders.
 
@@ -53,6 +53,8 @@ Both commands print absolute paths and leave your settings untouched. Regenerate
 | `GP8_HOME` | Absolute data directory containing `inbox/` and `output/`. Defaults to the checkout. |
 | `GP8_EXE` | Full path to GuitarPro.exe. Otherwise checks Program Files and the Windows file association. |
 | `GP8_PYTHON` | Python executable. Defaults to `python` on Windows and `python3` elsewhere. |
+| `GP8_PWSH` | Optional PowerShell path. Checks installed PowerShell 7 and `pwsh.exe` on PATH before trying Windows PowerShell. |
+| `GP8_CACHE_EPOCH` | Change this value and reconnect to invalidate old GP8 cache entries after external changes such as a soundbank update. |
 
 ## Try a silent bar
 
@@ -78,8 +80,10 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 | --- | --- |
 | `gp_status` | Reports paths, Python and desktop availability. |
 | `gp_inspect` | Reads a score summary or up to 16 bars of beat and note data. |
-| `gp_render` | Creates an offline WAV preview or exports a whole score through GP8 on Windows. |
-| `gp_listen` | Returns a WAV excerpt as MCP audio with timing and level measurements. |
+| `gp_render` | Full WAV with verified reuse. Offline preview or GP8 desktop export. |
+| `gp_listen` | Extract a PCM16 clip by time from an existing WAV. |
+| `gp_audition` | Listen by bar or solo a track. Combine up to four revisions in one GP8 export. |
+| `gp_ab_compare` | Compare two WAV windows and return audio, levels and energy timing differences. |
 | `gp_mix` | Reads GP sound references and copies a score with volume or pan changes. |
 | `gp_audio_cues` | Finds energy rises and near-clipping samples in a WAV window. |
 | `gp_transcribe` | Converts observed MIDI pitches and timestamps to tablature with a review list. |
@@ -90,18 +94,40 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 | `gp_history` | Lists recent versions, parent IDs and editability. |
 | `gp_open` | Requests a Windows launch for a verified output ID. |
 
+## Audition and A/B review
+
+Reconnect after updating and check for 1.3.0 in `gp_status`. Use output UUIDs or inbox basenames. Example arguments to `gp_audition` follow.
+
+```json
+{"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
+```
+
+- Use the default `preview` for notation and timing. Use `gp8` for desktop sound. Optional `"track":1` solos track one. Clients get 1–4 clips in input order, up to ten seconds each. Set `audio:false` for data only. Check `cacheHits` and `nativeExports` for actual reuse.
+- The service looks for full and covering WAVs, then checks a temporary excerpt with context. Identical excerpts can survive edits elsewhere. Missing variants use independent tracks, two seconds apart in one GP8 pass. One preceding bar and, where possible, one following bar provide context. Only the requested bars are returned. Set `preRollBars` to 0–4. Limited context can affect sustains and effect tails.
+- Use linear .gp scores, one staff per track, quarter-note tempo changes at bar boundaries, at most 16 tracks per input and 24 per batch, with matching master effects. For repeats, ramps, external audio, different master effects and final checks, run `gp_render` per score, then `gp_listen` by time. GP8 follows the score playback settings. The server cannot confirm individual engine states independently and reports `nativeRse:null`.
+- Both render tools default to `cache:"reuse"`. Use `cache:"only"` to prevent a render or `cache:"refresh"` to redo this request. Pointers reference SHA-256 verified WAVs in `output/`. Change `GP8_CACHE_EPOCH` for external changes. Historical WAVs are retained. With `dryRun:true`, no desktop launch or audio writes occur.
+- Save and close GP8 for fresh desktop exports. The service drives GP8 on a temporary copy, refuses pre-existing sessions and does not capture system audio. Offline previews and cache hits work with the app open.
+
+Example arguments to `gp_ab_compare` follow. Replace the output filename with an actual render basename. Reuse `clips[].file` and `startMs` from `gp_audition` to locate a clip. The original score offset is `scoreStartMs`.
+
+```json
+{"left":{"folder":"inbox","file":"reference.wav","startMs":23912},"right":{"file":"00000000-0000-4000-8000-000000000000.gp8.wav","startMs":0},"durationMs":4000}
+```
+
+Levels are preserved without automatic alignment or stretching. Differences are B minus A. Energy rises are matched within 80 ms at 10 ms resolution. Verify timing by ear as noise and transients can also cause energy rises.
+
 ## Drum tracks and WAV previews
 
 1. Add `{"type":"percussion","name":"Kit","bars":[":4 (36 38 42) r r r"]}` to `gp_build` alongside other one-bar tracks. This plays kick, snare and closed hi-hat together. Use numeric alphaTab articulations and omit tuning, capo and program. Check `midi` and `articulation` with `gp_inspect`, then use `gp_revise` for bar changes.
 2. Call `gp_mix` with `{"ref":"band.gp"}` or a saved ID to read sound names, paths, automation references and levels. Add `"edits":[{"track":1,"volume":12,"pan":6}]` for a copy. Both values use 0–16 with center pan 8. Writing requires an E56 channel strip with 16 parameters. It leaves sound definitions, effects and automation intact. Finish bar edits before mixing because mix copies have no rebuild manifest document.
 3. Call `gp_render` with `{"ref":"band.gp","mode":"preview"}`. Use the new ID as ref to hear an edited copy. Optional `track` solos one 1-based part, overriding mute and solo flags. The result reports the output path, duration, linear peak, clipped sample count, silence and SHA-256. Both tools support `dryRun:true` without writing files.
 
-Previews use alphaTab and bundled Sonivox SF2 at 44.1 kHz, stereo PCM16, up to 600 seconds within the worker timeout. Each WAV gets a unique name in `output/`. GP8 RSE effects and backing audio are excluded. Use desktop export to check the score’s own sound settings.
+Previews use alphaTab and bundled Sonivox SF2 at 44.1 kHz, stereo PCM16, up to 600 seconds within the worker timeout. New renders get unique names in `output/`. GP8 RSE effects and backing audio are excluded. Use desktop export to check the score’s own sound settings.
 
-## Listen to a GP8 export (1.2.0)
+## Listen to a GP8 export
 
-1. On Windows, install PowerShell 7 and put `pwsh.exe` on PATH or set `GP8_PWSH` to its absolute path. Close Guitar Pro and place a trusted score in `inbox/band.gp`.
-2. Call `gp_render` with `{"ref":"band.gp","mode":"gp8"}`. This opens a temporary copy in GP8 and drives its export dialog. Leave the desktop unlocked and the window unobstructed. Allow 120 seconds in the client. Desktop mode accepts whole .gp scores only. A dry run checks the score and GP8 executable without opening the UI.
+1. On Windows, place a trusted score in `inbox/band.gp`. Save your work and close Guitar Pro for a fresh export. PowerShell 7 is recommended.
+2. Call `gp_render` with `{"ref":"band.gp","mode":"gp8"}`. A cache miss opens a temporary copy in GP8 and drives its export dialog. Leave the desktop unlocked and the window unobstructed. Allow 120 seconds in the client. Desktop export via `gp_render` accepts whole .gp scores only. A dry run checks the score and GP8 executable without opening the UI.
 3. Pass just the filename from the returned path to `gp_listen`, for example `{"file":"<uuid>.gp8.wav","startMs":2000,"durationMs":4000}`. The same tool accepts preview files, or `{"folder":"inbox","file":"take.wav"}` for your own recording.
 
 The host receives the selected audio as PCM16 plus measurements. Use an audio-capable client. Clips default to 4 seconds and allow 50–10000 ms, capped at 2,205,000 PCM bytes. Use shorter windows for high sample rates. WAV inputs are limited to 128 MiB.
@@ -119,7 +145,7 @@ Desktop automation is experimental. Tested on a Simplified Chinese GP8 installat
 - Read GP, GP3–5, GPX, uncompressed MusicXML and alphaTex up to 16 MiB. External GP files support inspection, metadata edits and compatible mix edits. Bar edits require a build or transcription version or its editable descendants. Complex effects may be lost in interpretation.
 - WAV input supports PCM 16/24/32 and float32 up to 128 MiB. Analysis covers 30 seconds by default, up to 120 seconds per call, with 10 ms resolution. A rise in energy can come from noise or percussion.
 - Saved output includes GP and JSON, plus alphaTex for compiled scores. JSON can contain original timestamps. Keep files private as appropriate. Save manual edits to the inbox under a fresh name. The server checks stored GP hashes.
-- Use locally with trusted files. A client may send tool results to its model provider. Each request has a 30-second worker timeout. Desktop status `sent_unconfirmed` means the file window could not be verified.
+- Use locally with trusted files. A client may send tool results to its model provider. The worker timeout is 30 seconds, or 115 seconds for GP8 rendering. Desktop status `sent_unconfirmed` means the file window could not be verified.
 
 ## Development and attribution
 

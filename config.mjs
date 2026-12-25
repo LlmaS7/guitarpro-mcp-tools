@@ -2,7 +2,7 @@
 import {join} from 'node:path'
 const command=process.execPath
 const args=[join(import.meta.dirname,'server.mjs')]
-const env=Object.fromEntries(['GP8_HOME','GP8_EXE','GP8_PYTHON']
+const env=Object.fromEntries(['GP8_HOME','GP8_EXE','GP8_PYTHON','GP8_PWSH','GP8_CACHE_EPOCH']
   .filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
 if(process.argv.includes('--toml')){
   console.log('[mcp_servers.guitarpro]')

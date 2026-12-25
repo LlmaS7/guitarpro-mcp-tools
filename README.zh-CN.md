@@ -30,7 +30,7 @@ npm ci
 npm run doctor
 ```
 
-自检会启动一个本地 stdio 客户端，列出 13 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
+自检会启动一个本地 stdio 客户端，列出 15 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
 
 **接入客户端。** 在仓库目录运行下列命令之一，将打印出的条目合并到客户端配置中。已有 `guitarpro` 条目时请替换旧条目，避免重复注册。重启客户端后，调用 `gp_status` 查看输入和输出目录。
 
@@ -46,6 +46,8 @@ npm run doctor
 | `GP8_HOME` | 数据目录的绝对路径，包含 `inbox/` 和 `output/`。默认使用仓库根目录。 |
 | `GP8_EXE` | GuitarPro.exe 完整路径。未设置时检查 Program Files 和 Windows 文件关联。 |
 | `GP8_PYTHON` | Python 可执行文件。Windows 默认用 `python`，其他平台用 `python3`。 |
+| `GP8_PWSH` | 可选的 PowerShell 完整路径。先查找已安装的 PowerShell 7 和 PATH 中的 `pwsh.exe`，最后尝试 Windows PowerShell。 |
+| `GP8_CACHE_EPOCH` | 更改这个值可让 GP8 的历史缓存失效。例如在更换音色库后设置新值并重连。 |
 
 ## 用一个静音小节试运行
 
@@ -71,8 +73,10 @@ npm run doctor
 | --- | --- |
 | `gp_status` | 检查目录、Python 和桌面程序。 |
 | `gp_inspect` | 读取谱面概览或最多 16 小节的节拍与音符细节。 |
-| `gp_render` | 离线合成试听，或调用 Windows 版 GP8 导出整曲 WAV。 |
-| `gp_listen` | 以 MCP 音频块返回指定片段，并附带时间和电平信息。 |
+| `gp_render` | 整曲 WAV，默认复用经校验的结果。支持离线预览和 GP8 桌面导出。 |
+| `gp_listen` | 从已有 WAV 按毫秒取一段 PCM16 音频。 |
+| `gp_audition` | 按小节试听或独奏，合并最多 4 个版本做一次 GP8 导出。 |
+| `gp_ab_compare` | 对比两段 WAV，返回音频、电平和起音候选时间差。 |
 | `gp_mix` | 读取音源引用，调整音量或声像并另存副本。 |
 | `gp_audio_cues` | 在指定 WAV 时间段定位能量突增和接近削波的样本。 |
 | `gp_transcribe` | 将已听辨的 MIDI 音高和时间戳转成六线谱，列出待复核事件。 |
@@ -83,18 +87,40 @@ npm run doctor
 | `gp_history` | 查找最近版本、父版本 ID 和可编辑状态。 |
 | `gp_open` | 校验输出文件后，通过 Windows 请求 GP8 打开。 |
 
+## 快速复听与 A/B 对比
+
+升级后重连 MCP 并确认 `gp_status` 返回 1.3.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
+
+```json
+{"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
+```
+
+- 改音符和检查节奏时用默认的 `preview`。核对原生音色时用 `gp8`。可加 `"track":1` 独奏第一轨。客户端按输入顺序收到 1–4 段音频，每段最长 10 秒。`audio:false` 只返回数据。结果里 `cacheHits` 是命中的版本数，`nativeExports` 是本次实际导出次数。
+- 先查整曲和能覆盖所选小节的片段，再查带上下文的临时谱。只改别处的小节时也能复用相同片段。未命中的版本在临时谱中使用独立轨道，中间隔两秒。每段默认前置一小节并尽量多带后一小节，只返回选中部分。`preRollBars` 可设 0–4。上下文过短会影响延音和效果器尾音。
+- 适用范围为线性 .gp、单谱表轨道、小节线处的四分音符速度变化、最多 16 轨且合并后最多 24 轨，多个版本的总线效果需相同。带反复、复杂速度曲线、外部音频或不同总线效果的版本，分别调用 `gp_render` 导出整曲，再用 `gp_listen` 按时间切片。定稿也建议按此流程核对。GP8 按谱面播放设置导出，`nativeRse:null` 表示没有独立确认每轨使用的引擎。
+- `gp_render` 和 `gp_audition` 默认 `cache:"reuse"`。可用 `cache:"only"` 禁止重新渲染，或用 `cache:"refresh"` 强制重做本次请求。缓存指向 `output/` 中的 WAV，命中前核对 SHA-256。更换音源或全局设置后可更新 `GP8_CACHE_EPOCH`。缓存不会自动删除历史 WAV。预检 `dryRun:true` 不启动 GP8，也不落盘音频。
+- 只有实际需要原生导出时才需先保存并关闭 GP8。服务在本机用临时副本操作 GP8 导出窗口，遇到已有实例时停止，不会关闭已有窗口。不录制系统声音。离线预览和命中缓存时可保持 GP8 打开。
+
+用 `gp_ab_compare` 对照参考 WAV 和渲染结果。把右侧文件名替换为实际的输出文件名。用 `gp_audition` 的 `clips[].file` 和 `startMs` 可直接定位缓存片段，`scoreStartMs` 是原谱时间。
+
+```json
+{"left":{"folder":"inbox","file":"reference.wav","startMs":23912},"right":{"file":"00000000-0000-4000-8000-000000000000.gp8.wav","startMs":0},"durationMs":4000}
+```
+
+保留原始音量，不自动拉伸或对齐。电平差和时间差按后者减前者计算，能量突增候选在 80 毫秒内匹配，分辨率为 10 毫秒。请结合听感判断节奏，不能把每个候选都视为音符起点。
+
 ## 鼓轨与试听
 
 1. 在 `gp_build` 的单小节示例中加入鼓轨 `{"type":"percussion","name":"Kit","bars":[":4 (36 38 42) r r r"]}`，第一拍同时敲响底鼓、军鼓和闭镲。使用 alphaTab 鼓件编号，省略调弦、变调夹和音色编号。用 `gp_inspect` 核对 `midi` 和 `articulation`，用 `gp_revise` 修改小节。
 2. 给 `gp_mix` 传入 `{"ref":"band.gp"}` 或已保存的版本 ID，可读取音源名称、路径、自动化引用及混音参数。加上 `"edits":[{"track":1,"volume":12,"pan":6}]` 即可另存副本。两项范围均为 0–16，声像 8 居中。写入仅支持含 16 个参数的 E56 通道条，保留音色定义、效果和自动化。混音副本不支持逐小节重建，建议先改谱再混音。
 3. 给 `gp_render` 传入 `{"ref":"band.gp","mode":"preview"}`，试听修改后的版本时将 ref 换成新 ID。可选的 `track` 从 1 开始，指定后单独试听该轨，忽略原有静音和独奏标记。结果包含文件路径、时长、线性峰值、削波样本数、静音标记和 SHA-256。两个工具均可用 `dryRun:true` 验证而不写文件。
 
-试听使用 alphaTab 和随包提供的 Sonivox SF2，输出 44.1 kHz 双声道 PCM16，每次在 `output/` 下生成独立的 WAV。最长 600 秒，仍受工作进程超时限制。试听不包含 GP8 RSE 效果和伴奏音频。如需核对原生音色，可使用桌面导出。
+试听使用 alphaTab 和随包提供的 Sonivox SF2，输出 44.1 kHz 双声道 PCM16，缓存未命中时在 `output/` 下生成独立的 WAV。最长 600 秒，仍受工作进程超时限制。试听不包含 GP8 RSE 效果和伴奏音频，如需核对原生音色，可使用桌面导出。
 
-## 试听 GP8 原生导出（1.2.0）
+## 试听 GP8 原生导出
 
-1. 在 Windows 安装 PowerShell 7，将 `pwsh.exe` 加入 PATH，或将 `GP8_PWSH` 设为它的绝对路径。关闭 GP8，将可信乐谱放入 `inbox/band.gp`。
-2. 调用 `gp_render`，传入 `{"ref":"band.gp","mode":"gp8"}`。工具会用 GP8 打开临时副本并操作导出窗口。请保持桌面解锁，避免遮挡窗口。建议将客户端超时设为 120 秒。此模式只支持整首 .gp 乐谱。`dryRun:true` 仅检查乐谱和 GP8 程序，不打开窗口。
+1. 在 Windows 上将可信乐谱放入 `inbox/band.gp`。首次导出前请保存工作并关闭 GP8，推荐使用 PowerShell 7。
+2. 调用 `gp_render`，传入 `{"ref":"band.gp","mode":"gp8"}`。缓存未命中时，工具会用 GP8 打开临时副本并操作导出窗口。请保持桌面解锁，避免遮挡窗口。建议将客户端超时设为 120 秒。`gp_render` 的桌面模式只支持整首 .gp 乐谱。`dryRun:true` 仅检查乐谱和 GP8 程序，不打开窗口。
 3. 从返回路径中取出文件名，调用 `gp_listen`，例如 `{"file":"<uuid>.gp8.wav","startMs":2000,"durationMs":4000}`。也可传入离线试听的文件名，或用 `{"folder":"inbox","file":"take.wav"}` 读取自己的录音。
 
 选中的音频会以 PCM16 连同测量结果发送给宿主，请使用支持音频的客户端。默认截取 4 秒，每次可取 50–10000 毫秒，PCM 数据上限为 2,205,000 字节。高采样率录音请缩短片段。输入 WAV 最大为 128 MiB。
@@ -112,7 +138,7 @@ npm run doctor
 - 可读取 16 MiB 以内的 GP、GP3–5、GPX、未压缩 MusicXML 和 alphaTex。已有 GP 文件可检查、修改元数据和调整兼容的混音参数。逐小节修订仅支持本服务制谱、转写及其可编辑的后续版本。复杂效果可能无法完整解析。
 - WAV 支持 PCM 16/24/32 位和 float32，最大 128 MiB。默认分析 30 秒，单次最多 120 秒，分辨率 10 ms。噪声和打击乐也可能造成能量突增。
 - 保存时产生 GP 和 JSON，编译的乐谱另有 alphaTex 文件。JSON 可能含原始时间戳，请妥善保管。服务会校验已保存 GP 的哈希值，手工编辑时请换名另存到输入目录。
-- 适合在本地处理可信文件。客户端可能将工具结果交给模型提供商。每次操作的工作进程限时 30 秒。桌面状态 `sent_unconfirmed` 表示已发出请求，但未确认对应文件窗口。
+- 适合在本地处理可信文件。客户端可能将工具结果交给模型提供商。常规请求限时 30 秒，GP8 模式限时 115 秒。桌面状态 `sent_unconfirmed` 表示已发出请求，但未确认对应文件窗口。
 
 ## 开发与署名
 
