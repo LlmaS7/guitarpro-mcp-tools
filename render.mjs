@@ -4,7 +4,7 @@ import {randomUUID,createHash} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {preview} from './preview.mjs'
 import {analyzeWav} from './wav.mjs'
-import {findExecutable} from './desktop.mjs'
+import {findExecutable,desktopProbe} from './desktop.mjs'
 
 export const hash=b=>createHash('sha256').update(b).digest('hex')
 const wavLimit=128*1024**2
@@ -86,6 +86,8 @@ export function renderer(mode,io){
       if(r.error?.code==='ENOENT') throw Error('Install PowerShell 7 or set GP8_PWSH to pwsh.exe')
       if(r.error) throw r.error
       if(r.status!==0) throw Error('GP8 desktop export failed: '+r.stderr.slice(0,780))
+      if(!io.read(io.output,path.basename(copy)).equals(bytes))
+        throw Error('Temporary score changed during GP8 export. Discarding the WAV.')
       const data=io.read(io.output,path.basename(file),wavLimit)
       if(data.readUInt32LE(4)+8!==data.length) throw Error('Incomplete desktop WAV')
       return data
@@ -110,7 +112,9 @@ export function renderScore(src,a,io){
   if(!hit && cache==='only' && !dryRun) throw Error('No verified cached WAV. No render started.')
   if(mode==='gp8'){
     const meta={mode,source:r.source,nativeRse:r.nativeRse,scoreSha256}
-    if(dryRun) return {...meta,dryRun:true,exe:r.exe,cacheHit:!!hit}
+    if(dryRun) return {...meta,dryRun:true,exe:r.exe,cacheHit:!!hit,
+      wouldLaunch:!hit&&cache!=='only',cacheOnlyMiss:!hit&&cache==='only',
+      desktop:!hit&&cache!=='only'?desktopProbe(r.exe):undefined}
     const bytes=r.native(src.bytes)
     const t=analyzeWav(bytes,{durationMs:1000000})
     return r.publish(k,bytes,{...meta,durationMs:t.totalMs,sampleRate:t.sampleRate,channels:t.channels,

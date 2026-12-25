@@ -1,8 +1,9 @@
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import path from 'node:path'
+import pkg from '../package.json' with {type:'json'}
 export async function connect(home){
-  const c=new Client({name:'acceptance',version:'1.3.0'})
+  const c=new Client({name:'acceptance',version:pkg.version})
   await c.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../server.mjs')],env:{...process.env,GP8_HOME:home}}))
   return {c,call:async(name,args={})=>{
     const r=await c.callTool({name,arguments:args})

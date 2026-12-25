@@ -4,8 +4,9 @@ import {analyzeWav} from './wav.mjs'
 import {renderer,hash,wavInput} from './render.mjs'
 import {preview} from './preview.mjs'
 import {load} from './score.mjs'
+import {desktopProbe} from './desktop.mjs'
 
-function timeline(score){
+export function timeline(score){
   const boundaries=[0]
   let tempo=score.tempo
   for(const bar of score.masterBars){
@@ -20,7 +21,7 @@ function timeline(score){
   return boundaries
 }
 
-function excerpt(scores,params,io){
+export function excerpt(scores,params,io){
   const request=Buffer.from(JSON.stringify({...params,sizes:scores.map(x=>x.length)})+'\n')
   const p=spawnSync(io.python,['-I','-B','-c',
     'import sys,runpy;sys.path.insert(0,sys.argv[1]);runpy.run_module("excerpt",run_name="__main__")',import.meta.dirname],
@@ -114,6 +115,7 @@ export function audition(a,io){
     const key=r.key(['excerpt-v1',from-start,count],hash(part),track)
     const hit=lookup(key)
     if(hit){
+      row.key=key
       row.result={...hit,offset:0,origin:'excerpt'}
       continue
     }
@@ -137,7 +139,8 @@ export function audition(a,io){
     if(Math.abs(timeline(score).at(-1)-planned)>2) throw Error('Unexpected batch tempo or duration')
     if(planned>180000) throw Error('Batch over 180 seconds. Reduce the pre-roll or number of takes.')
   }
-  if(dryRun) return {...meta,dryRun:true,wouldLaunch:!!batch&&cache!=='only',cacheOnlyMiss:!!jobs.length&&cache==='only'}
+  if(dryRun) return {...meta,dryRun:true,wouldLaunch:!!batch&&cache!=='only',cacheOnlyMiss:!!jobs.length&&cache==='only',
+    desktop:batch&&cache!=='only'?desktopProbe(r.exe):undefined}
   if(jobs.length){
     let offset=0
     const native=batch?r.native(batch):null

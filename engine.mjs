@@ -1,5 +1,6 @@
 import {hash,renderScore,wavInput} from './render.mjs'
-import {audition,compareAudio} from './audition.mjs'
+import {audition,compareAudio,timeline} from './audition.mjs'
+import pkg from './package.json' with {type:'json'}
 import {analyzeWav} from './wav.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -7,7 +8,8 @@ import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
 import {compile,detail,summary,load,docSchema} from './score.mjs'
-import {quantize} from './grid.mjs'
+import {gridClock,quantize} from './grid.mjs'
+import {model} from '@coderline/alphatab'
 import {render} from './svg.mjs'
 import {findExecutable,openDesktop} from './desktop.mjs'
 
@@ -32,7 +34,7 @@ function gpif(bytes,changes={}){
   if(result.status!==0) throw Error('GPIF: '+result.stderr.toString().slice(0,240))
   return result.stdout
 }
-function source(ref){
+export function source(ref){
   const internal=/^[0-9a-f-]{36}$/.test(ref)
   const file=internal?ref+'.gp':ref
   const root=internal?output:inbox
@@ -74,7 +76,7 @@ async function save(result,args,meta){
 
 export async function run(name,a){
   for(const d of [output,inbox]) fs.mkdirSync(d,{recursive:true})
-  if(name==='gp_status') return {version:'1.3.0',audition:{maxTakes:4,maxClipMs:10000,cache:'reuse',nativeBatch:true},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
+  if(name==='gp_status') return {version:pkg.version,audition:{maxTakes:4,maxClipMs:10000,cache:'reuse',nativeBatch:true},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
     python:spawnSync(python,['-I','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}
   if(name==='gp_history'){
     const files=fs.readdirSync(output).filter(f=>/^[0-9a-f-]{36}\.json$/.test(f))
@@ -91,8 +93,10 @@ export async function run(name,a){
   if(name==='gp_transcribe'){
     const {doc,qa}=quantize(a.input)
     const r=compile(doc)
-    // Compare sounding pitches and quantized event boundaries with the original timestamps.
-    const step=qa.stepMs,units=3840/(a.input.grid??16)
+    // Rebuild timing from the exported GP, including the tempo at each bar change.
+    const grid=a.input.grid??16,units=3840/grid
+    const tempoMap=r.score.masterBars.slice(1).flatMap((bar,i)=>bar.tempoAutomations.map(t=>({bar:i+2,bpm:t.value})))
+    const {snap}=gridClock({bpm:r.score.tempo,tempoMap,meter:doc.meter,grid,originMs:a.input.originMs??0})
     for(const [i,t] of r.score.tracks.entries()){
       const found=[]
       for(const b of t.staves[0].bars) for(const d of b.voices[0].beats){
@@ -102,12 +106,15 @@ export async function run(name,a){
         const pitches=d.notes.map(n=>n.realValue).sort((x,y)=>x-y)
         if(d.notes.every(n=>n.isTieDestination)){
           const prev=found.at(-1)
-          if(!prev||prev.end!==start||!isDeepStrictEqual(pitches,prev.pitches)) throw Error('Broken tie in track '+(i+1))
+          if(!prev||d.brushType||prev.end!==start||!isDeepStrictEqual(pitches,prev.pitches)) throw Error('Broken tie in track '+(i+1))
           prev.end=end
-        }else found.push({start,end,pitches})
+        }else{
+          const direction=d.brushType===model.BrushType.BrushDown?'down':'up'
+          found.push({start,end,pitches,brush:d.brushType?{direction,ticks:d.brushDuration}:undefined})
+        }
       }
-      const snap=x=>Math.round((x-(a.input.originMs??0))/step)
-      const expected=a.input.tracks[i].events.map(e=>({start:snap(e.startMs),end:snap(e.endMs),pitches:[...e.pitches].sort((x,y)=>x-y)}))
+      const expected=a.input.tracks[i].events.map(e=>({start:snap(e.startMs).unit,end:snap(e.endMs).unit,
+        pitches:[...e.pitches].sort((x,y)=>x-y),brush:e.brush}))
       if(!isDeepStrictEqual(found,expected)) throw Error('Transcription mismatch after GP export on track '+(i+1))
     }
     return save(r,a,{qa,timestamps:a.input})
@@ -130,8 +137,9 @@ export async function run(name,a){
       })
     }
     if(a.bpm) doc.bpm=a.bpm
+    if(a.tempoMap!==undefined) doc.tempoMap=a.tempoMap
     if(a.title) doc.title=a.title
-    if(!seen.size && !a.bpm && !a.title) throw Error('No changes requested')
+    if(!seen.size && !a.bpm && !a.title && a.tempoMap===undefined) throw Error('No changes requested')
     return save(compile(doc),a,{parent:a.id,edited:[...seen]})
   }
   if(name==='gp_listen'){
@@ -148,21 +156,41 @@ export async function run(name,a){
     if(!a.edits.length) return {mix:readMix(src.bytes),sha256:hash(src.bytes)}
     const bytes=gpif(src.bytes,{mix:a.edits})
     const score=load(bytes)
-    for(const {track,pan,volume} of a.edits){
-      const info=score.tracks[track-1]?.playbackInfo
-      if(!info || (pan!==undefined && info.balance!==pan) || (volume!==undefined && info.volume!==volume))
+    // alphaTab truncates strip values and omits native effects. Verify the GPIF directly.
+    const mix=readMix(bytes)
+    for(const {track,pan,volume,effects=[]} of a.edits){
+      const info=mix[track-1]
+      if(!info || (pan!==undefined && info.pan!==pan) || (volume!==undefined && info.volume!==volume))
         throw Error('Mix did not survive round trip on track '+track)
+      for(const edit of effects){
+        const actual=info.sounds[edit.sound-1]?.effects[edit.effect-1]
+        if(actual?.id!==edit.id || !isDeepStrictEqual(actual.parameters,edit.parameters))
+          throw Error('Effect did not survive round trip on track '+track)
+      }
     }
     if(!isDeepStrictEqual(summary(src.score),summary(score)) ||
        !isDeepStrictEqual(detail(src.score,1,src.score.masterBars.length),detail(score,1,score.masterBars.length)))
       throw Error('Unexpected notation changes')
-    const mix=readMix(bytes)
     return {...await save({score,bytes},a,{parent:a.ref,originalSha256:hash(src.bytes),mixEdits:a.edits}),mix}
   }
   if(name==='gp_open') return {file:src.path,desktop:await openDesktop(src.path)}
   if(name==='gp_inspect'){
     const out={...summary(src.score),sha256:hash(src.bytes)}
     if(a.count) out.detail=detail(src.score,a.start,a.count,a.track)
+    if(a.timing){
+      const ms=timeline(src.score)
+      out.durationMs=Math.round(ms.at(-1))
+      for(const row of out.detail??[]){
+        const start=ms[row.bar-1],end=ms[row.bar]
+        row.startMs=Math.round(start)
+        row.endMs=Math.round(end)
+        const perTick=(end-start)/src.score.masterBars[row.bar-1].calculateDuration()
+        for(const {beats} of row.voices) for(const beat of beats){
+          beat.startMs=Math.round(start+beat.tick*perTick)
+          beat.endMs=Math.round(start+(beat.tick+beat.ticks)*perTick)
+        }
+      }
+    }
     if(JSON.stringify(out).length>48000) throw Error('Select fewer bars or one track')
     return out
   }
@@ -175,16 +203,20 @@ export async function run(name,a){
   }
   if(name==='gp_tags'){
     if(!src.path.toLowerCase().endsWith('.gp')) throw Error('Tags require .gp')
+    const readTags=bytes=>JSON.parse(gpif(bytes,{readTags:true}).toString())
+    if(a.fields===undefined && a.header===undefined) return {...readTags(src.bytes),sha256:hash(src.bytes)}
     const changes={...a.fields}
+    if(a.header && Object.keys(a.header).length) changes.header=a.header
     if(!Object.keys(changes).length) throw Error('No fields to change')
     const bytes=gpif(src.bytes,changes)
     const score=load(bytes)
-    for(const [k,v] of Object.entries(changes)){
-      const value=k.startsWith('track')?score.tracks[Number(k.slice(5))-1]?.name:score[k]
-      if(value!==v) throw Error(k+' did not survive round trip')
-    }
+    const tags=readTags(bytes)
+    for(const [k,v] of Object.entries(a.fields??{}))
+      if(tags.fields[k]!==v) throw Error(k+' did not survive round trip')
+    for(const [key,line] of Object.entries(a.header??{})) for(const [k,v] of Object.entries(line))
+      if(tags.header?.[key]?.[k]!==v) throw Error('Header '+key+' did not survive round trip')
     if(!isDeepStrictEqual(detail(src.score,1,src.score.masterBars.length),detail(score,1,score.masterBars.length))) throw Error('Unexpected note changes')
-    return save({score,bytes},a,{parent:a.ref,originalSha256:hash(src.bytes),changes})
+    return {...await save({score,bytes},a,{parent:a.ref,originalSha256:hash(src.bytes),changes}),tags}
   }
   throw Error('Unknown operation')
 }

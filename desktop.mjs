@@ -22,6 +22,19 @@ export function findExecutable(){
   }catch{ /* Desktop integration is optional. */ }
 }
 
+// Advisory only. The actual exporter checks again while holding its desktop mutex.
+export function desktopProbe(exe){
+  if(!exe) return {installed:false,running:null}
+  try{
+    const shell=join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe')
+    const count=execFileSync(shell,['-NoProfile','-NonInteractive','-Command',
+      "[Diagnostics.Process]::GetProcessesByName('GuitarPro').Length"],
+      {encoding:'utf8',windowsHide:true,timeout:3000}).trim()
+    if(/^\d+$/.test(count)) return {installed:true,running:Number(count)>0}
+  }catch{ /* A restricted environment can prevent the read-only process check. */ }
+  return {installed:true,running:null}
+}
+
 export async function openDesktop(path){
   const exe=findExecutable()
   if(!exe || process.platform!=='win32') return {status:'unavailable',hint:'Set GP8_EXE on Windows'}

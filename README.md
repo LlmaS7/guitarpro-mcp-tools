@@ -79,24 +79,66 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 | Tool | What it does |
 | --- | --- |
 | `gp_status` | Reports paths, Python and desktop availability. |
-| `gp_inspect` | Reads a score summary or up to 16 bars of beat and note data. |
+| `gp_inspect` | Reads a summary or up to 16 bars of beat data with optional millisecond timing. |
 | `gp_render` | Full WAV with verified reuse. Offline preview or GP8 desktop export. |
 | `gp_listen` | Extract a PCM16 clip by time from an existing WAV. |
 | `gp_audition` | Listen by bar or solo a track. Combine up to four revisions in one GP8 export. |
 | `gp_ab_compare` | Compare two WAV windows and return audio, levels and energy timing differences. |
-| `gp_mix` | Reads GP sound references and copies a score with volume or pan changes. |
+| `gp_mix` | Reads sound references and RSE chains. Copies a score with level, pan or effect parameter edits. |
 | `gp_audio_cues` | Finds energy rises and near-clipping samples in a WAV window. |
 | `gp_transcribe` | Converts observed MIDI pitches and timestamps to tablature with a review list. |
 | `gp_build` | Compiles single-voice alphaTex bars and checks a GP round trip. |
 | `gp_revise` | Replaces bars or changes title and tempo on editable versions. |
 | `gp_compare` | Compares track summaries, notes, timings and selected effects by bar. |
-| `gp_tags` | Copies a GP archive and edits title, artist, album or track names in GPIF. |
+| `gp_tags` | Reads credits and header templates. Copies a GP archive with selected field or GP8 layout changes. |
 | `gp_history` | Lists recent versions, parent IDs and editability. |
 | `gp_open` | Requests a Windows launch for a verified output ID. |
 
+## Timing a live performance
+
+Use `gp_transcribe` with a measured tempo map. This test chord begins 250 ms before bar 2 and lasts one more quarter at the new tempo. The tied continuation has no second strum.
+
+```json
+{
+  "input": {
+    "title": "Timing check", "bpm": 120, "bars": 3,
+    "tempoMap": [{"bar": 2, "bpm": 96}, {"bar": 3, "bpm": 108}],
+    "tracks": [{"name": "Guitar", "events": [
+      {"startMs": 1750, "endMs": 2625, "pitches": [64, 59],
+       "brush": {"direction": "down", "ticks": 60}}
+    ]}]
+  },
+  "dryRun": true
+}
+```
+
+- `bpm` sets the first bar. Each `tempoMap` entry sets quarter-note BPM (20–300, whole numbers) from that bar onward. Use strictly increasing bar numbers starting at 2 or later. Specify `bars` for trailing silence. The grid follows each change without rounding bar boundaries. `qa.stepMs` refers to the initial grid.
+- `gp_build` takes the same map inside `score`. On `gp_revise`, omit the map to retain it, send a new array to replace it or `[]` to clear it. Keep tempo directives out of the bars when using a map.
+- Use `brush.direction` of `down` or `up` for a chord. The spread must be shorter than the first notated segment, in ticks at 960 per quarter. The fingering search favors adjacent strings and flags gaps. In alphaTex use `{bd 60}` or `{bu 60}` on a chord.
+- Call `gp_inspect` with `{"ref":"take.gp","start":2,"count":1,"timing":true}`. Times are relative to the score. Add the recording's `originMs` for comparison. This uses the linear bar timeline of `gp_audition` and excludes effect tails. `gp_compare` detects changes to brush direction, duration and whammy points.
+
+## Credits and GP8 page headers
+
+Call `gp_tags` with just `ref` to inspect `fields`, explicit `header` entries and warnings. Use an existing .gp file for this dry run.
+
+```json
+{
+  "ref": "take.gp",
+  "fields": {"title": "Soundcheck", "music": "A", "artist": "B", "tabber": "C"},
+  "header": {
+    "artist": {"text": "Arrangement · %ARTIST%", "align": "center", "visible": true},
+    "music": {"text": "Music · %MUSIC%", "align": "left"},
+    "tabber": {"text": "Transcription · %TABBER%", "align": "right"}
+  },
+  "dryRun": true
+}
+```
+
+Fields also include `subtitle`, `album`, `words`, `wordsAndMusic`, `copyright`, `instructions`, `notices` and `track1`, `track2`, etc. Header rows accept text, alignment and visibility independently for title, subtitle, artist, album, music, words, wordsAndMusic and tabber. Template edits require a supported GP8 BinaryStylesheet. Other entries are preserved. Verify final placement in GP8. Finish bar edits before `gp_tags` or `gp_mix` because these copies cannot be rebuilt with `gp_revise`.
+
 ## Audition and A/B review
 
-Reconnect after updating and check for 1.3.0 in `gp_status`. Use output UUIDs or inbox basenames. Example arguments to `gp_audition` follow.
+Reconnect after updating and check for 1.4.0 in `gp_status`. Use output UUIDs or inbox basenames. Example arguments to `gp_audition` follow.
 
 ```json
 {"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
@@ -106,7 +148,9 @@ Reconnect after updating and check for 1.3.0 in `gp_status`. Use output UUIDs or
 - The service looks for full and covering WAVs, then checks a temporary excerpt with context. Identical excerpts can survive edits elsewhere. Missing variants use independent tracks, two seconds apart in one GP8 pass. One preceding bar and, where possible, one following bar provide context. Only the requested bars are returned. Set `preRollBars` to 0–4. Limited context can affect sustains and effect tails.
 - Use linear .gp scores, one staff per track, quarter-note tempo changes at bar boundaries, at most 16 tracks per input and 24 per batch, with matching master effects. For repeats, ramps, external audio, different master effects and final checks, run `gp_render` per score, then `gp_listen` by time. GP8 follows the score playback settings. The server cannot confirm individual engine states independently and reports `nativeRse:null`.
 - Both render tools default to `cache:"reuse"`. Use `cache:"only"` to prevent a render or `cache:"refresh"` to redo this request. Pointers reference SHA-256 verified WAVs in `output/`. Change `GP8_CACHE_EPOCH` for external changes. Historical WAVs are retained. With `dryRun:true`, no desktop launch or audio writes occur.
-- Save and close GP8 for fresh desktop exports. The service drives GP8 on a temporary copy, refuses pre-existing sessions and does not capture system audio. Offline previews and cache hits work with the app open.
+- Save and close GP8 for fresh desktop exports. Cache hits and offline previews work with GP8 open. The service checks for existing sessions and works on a temporary copy. It does not record system audio.
+- Desktop export waits for 1.2 seconds of inactivity and stops after about five seconds of continuous input. GP8 may take focus as it opens. Pause typing during export. Window, dialog and temporary score checks can abort an interrupted export. Inspect any window left open before retrying.
+- On a fresh GP8 export preflight, `wouldLaunch:true` means the request needs the desktop. Check `desktop.installed` and `desktop.running` before proceeding. A `null` running state means unknown. Cache hits and cache-only requests skip this process check.
 
 Example arguments to `gp_ab_compare` follow. Replace the output filename with an actual render basename. Reuse `clips[].file` and `startMs` from `gp_audition` to locate a clip. The original score offset is `scoreStartMs`.
 
@@ -116,13 +160,26 @@ Example arguments to `gp_ab_compare` follow. Replace the output filename with an
 
 Levels are preserved without automatic alignment or stretching. Differences are B minus A. Energy rises are matched within 80 ms at 10 ms resolution. Verify timing by ear as noise and transients can also cause energy rises.
 
+## Local cache maintenance
+
+Pause renders and use the same `GP8_HOME` and backend settings as the server. Review the first command's file list and byte count. The second command checks again and deletes verified cache entries for the named score. Multiple inbox .gp names and output UUIDs can be supplied together.
+
+```sh
+npm run cache -- take.gp
+npm run cache -- --apply take.gp
+```
+
+The CLI preserves scores, manifests, input audio, shared excerpts and unindexed WAVs. Include all byte-identical score copies to clear their shared cache. A changed backend or epoch can leave old entries out of scope. Invalid metadata or changed files can stop cleanup. MCP clients have no delete tool.
+
 ## Drum tracks and WAV previews
 
 1. Add `{"type":"percussion","name":"Kit","bars":[":4 (36 38 42) r r r"]}` to `gp_build` alongside other one-bar tracks. This plays kick, snare and closed hi-hat together. Use numeric alphaTab articulations and omit tuning, capo and program. Check `midi` and `articulation` with `gp_inspect`, then use `gp_revise` for bar changes.
-2. Call `gp_mix` with `{"ref":"band.gp"}` or a saved ID to read sound names, paths, automation references and levels. Add `"edits":[{"track":1,"volume":12,"pan":6}]` for a copy. Both values use 0–16 with center pan 8. Writing requires an E56 channel strip with 16 parameters. It leaves sound definitions, effects and automation intact. Finish bar edits before mixing because mix copies have no rebuild manifest document.
+2. Call `gp_mix` with `{"ref":"band.gp"}` to read sound names, paths, automation references, levels and `sounds[].effects`. For a copy, add `"edits":[{"track":1,"volume":11.75,"pan":6.5}]`. E56 strips with 16 parameters support fractional values from 0 to 16. Pan 8 is centered. The offline synthesizer may round these values and ignores RSE.
 3. Call `gp_render` with `{"ref":"band.gp","mode":"preview"}`. Use the new ID as ref to hear an edited copy. Optional `track` solos one 1-based part, overriding mute and solo flags. The result reports the output path, duration, linear peak, clipped sample count, silence and SHA-256. Both tools support `dryRun:true` without writing files.
 
 Previews use alphaTab and bundled Sonivox SF2 at 44.1 kHz, stereo PCM16, up to 600 seconds within the worker timeout. New renders get unique names in `output/`. GP8 RSE effects and backing audio are excluded. Use desktop export to check the score’s own sound settings.
+
+To adjust an existing RSE effect, first read the chain. If the first sound’s first effect has ID `E37_WahBaby` with one normalized parameter, try `{"ref":"band.gp","edits":[{"track":1,"effects":[{"sound":1,"effect":1,"id":"E37_WahBaby","parameters":[0.5]}]}],"dryRun":true}`. Track, sound and effect positions start at 1. Match the ID and supply the entire vector with the same length and values in 0–1. The chain order and automation stay intact. Use a GP with an existing RSE chain. A MIDI-only sound has no such parameters.
 
 ## Listen to a GP8 export
 
@@ -140,7 +197,7 @@ Desktop automation is experimental. Tested on a Simplified Chinese GP8 installat
 2. Call `gp_transcribe` with `input.title`, `bpm` and `tracks`. Each named track takes sorted events with absolute `startMs`, `endMs`, sounding MIDI `pitches` and optional `confidence` from 0 to 1. Group simultaneous notes of equal length. Split overlapping voices across tracks. Unobserved gaps become rests.
 3. Set `originMs` to the first downbeat. Choose grid 8, 16 or 32. Run with `dryRun: true` and check `qa.review`, `reviewCount` and `maxErrorMs`. The first 40 flagged events are shown. Check uncertain pitches against the recording before saving.
 
-- Build and transcription support up to 8 tracks, 512 bars, one voice per track and a fixed meter and tempo. Transcription accepts 4,096 events per track. Fingering is a bounded search and may require player review.
+- Build and transcription support up to 8 tracks, 512 bars, one voice per track and a fixed meter with optional tempo changes at bar boundaries. Transcription accepts 4,096 events per track. Fingering is a bounded search and may require player review.
 - String 1 comes first. Transcription uses open MIDI pitches before capo. Build uses pitch names or `[]` for a pitched staff. Use explicit durations, `fret.string` and `{t}` on repeated tied notes. Track and bar indices start at 1. A quarter note is 960 ticks.
 - Read GP, GP3–5, GPX, uncompressed MusicXML and alphaTex up to 16 MiB. External GP files support inspection, metadata edits and compatible mix edits. Bar edits require a build or transcription version or its editable descendants. Complex effects may be lost in interpretation.
 - WAV input supports PCM 16/24/32 and float32 up to 128 MiB. Analysis covers 30 seconds by default, up to 120 seconds per call, with 10 ms resolution. A rise in energy can come from noise or percussion.

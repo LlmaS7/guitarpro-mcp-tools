@@ -1,9 +1,10 @@
-import {importer,exporter} from '@coderline/alphatab'
+import {importer,exporter,model} from '@coderline/alphatab'
 import {z} from 'zod'
-import {label,meterSchema} from './grid.mjs'
+import {label,meterSchema,tempoMapSchema} from './grid.mjs'
 export const bar=z.string().trim().min(1).max(3000).regex(/^[^\\|<>"\x00-\x1f]+$/).describe('One alphaTex bar. Start with explicit :duration. Use fret.string, (chord), r for rest, {t} for tie. No pipes or directives.')
 export const docSchema=z.strictObject({
   title:label,bpm:z.int().min(20).max(300),
+  tempoMap:tempoMapSchema.optional(),
   meter:meterSchema,
   tracks:z.array(z.union([z.strictObject({
     type:z.literal('percussion').describe('Drums: numeric alphaTab articulations, e.g. :4 (36 38 42) r r r'),
@@ -42,6 +43,8 @@ export function detail(s,start,count,track){
           if(voice.isEmpty) continue
           row.voices.push({track:j+1,staff:k+1,voice:v+1,beats:voice.beats.map(d=>({
             tick:d.playbackStart,ticks:d.playbackDuration,dynamic:d.dynamics,
+            brush:d.brushType?{type:model.BrushType[d.brushType],ticks:d.brushDuration}:undefined,
+            whammy:d.whammyBarPoints?.map(p=>[p.offset,p.value]),
             notes:d.notes.map(n=>({
               ...pitch(t,st,n),string:n.string>0?st.tuning.length+1-n.string:undefined,
               fret:n.fret>=0?n.fret:undefined,tie:n.isTieDestination||undefined,
@@ -63,7 +66,9 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const midi=p=>12*(1+Number(p.at(-1)))+'C D EF G A B'.indexOf(p[0])+(p.includes('#')?1:0)
 export function compile(raw){
   const doc=docSchema.parse(raw)
-  const {title,bpm,meter,tracks}=doc
+  const {title,bpm,meter,tracks,tempoMap}=doc
+  if(tempoMap?.at(-1)?.bar>tracks[0].bars.length) throw Error('Tempo change outside score')
+  const changes=new Map(tempoMap?.map(x=>[x.bar,x.bpm]))
   const lines=['\\title "'+title+'" \\tempo '+bpm+' .']
   for(const [ti,t] of tracks.entries()){
     if(t.bars.length!==tracks[0].bars.length) throw Error('Track '+(ti+1)+' bar count differs')
@@ -74,7 +79,8 @@ export function compile(raw){
     }
     if(t.type==='percussion') lines.push('\\track "'+t.name+'" \\instrument percussion .')
     else lines.push('\\track "'+t.name+'" \\instrument '+t.program+' \\tuning '+(t.tuning.length?'('+t.tuning.join(' ')+')':'none')+' \\capo '+t.capo+' .')
-    lines.push('\\ts '+meter.join(' ')+' '+t.bars.join(' | '))
+    const bars=t.bars.map((x,i)=>!ti&&changes.has(i+1)?'\\tempo '+changes.get(i+1)+' '+x:x)
+    lines.push('\\ts '+meter.join(' ')+' '+bars.join(' | '))
   }
   const tex=lines.join('\n')
   let s
@@ -90,6 +96,11 @@ export function compile(raw){
   if(s.masterBars.length!==tracks[0].bars.length || s.tracks.length!==tracks.length || s.tempo!==bpm || s.title!==title)
     throw Error('Parsed structure differs from input')
   const ticks=3840*meter[0]/meter[1]
+  if(tempoMap){
+    const actual=s.masterBars.flatMap((b,i)=>b.tempoAutomations.map(a=>[i+1,a.ratioPosition,a.value,a.isLinear]))
+    const expected=[[1,0,bpm,false],...tempoMap.map(x=>[x.bar,0,x.bpm,false])]
+    if(!same(actual,expected)) throw Error('Conflicting tempo markings. Use only tempoMap for tempo changes.')
+  }
   const warnings=[]
   for(const [i,t] of s.tracks.entries()){
     const st=t.staves[0],input=tracks[i]

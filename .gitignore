@@ -17,3 +17,13 @@ coverage/
 *.wav
 *.mid
 *.mp3
+*.mp4
+*.mov
+*.m4a
+*.flac
+*.ogg
+*.gp[345x]
+*.musicxml
+*.atex
+*.alphatex
+*.midi
