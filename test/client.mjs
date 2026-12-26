@@ -4,7 +4,7 @@ import path from 'node:path'
 import pkg from '../package.json' with {type:'json'}
 export async function connect(home){
   const c=new Client({name:'acceptance',version:pkg.version})
-  await c.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../server.mjs')],env:{...process.env,GP8_HOME:home}}))
+  await c.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve(import.meta.dirname,'../server.mjs')],env:home?{...process.env,GP8_HOME:home}:process.env}))
   return {c,call:async(name,args={})=>{
     const r=await c.callTool({name,arguments:args})
     if(r.isError) throw Error(r.content[0].text)
@@ -12,10 +12,12 @@ export async function connect(home){
   }}
 }
 if(process.argv[1]===path.join(import.meta.dirname,'client.mjs')){
-  const {c,call}=await connect(process.argv.slice(2).find(a=>!a.startsWith('--'))||process.env.GP8_HOME||path.resolve(import.meta.dirname,'..'))
+  const {c,call}=await connect(process.argv.slice(2).find(a=>!a.startsWith('--'))||process.env.GP8_HOME)
   try{
     const tools=(await c.listTools()).tools
-    if(tools.length!==15) throw Error('Expected 15 MCP tools')
+    for(const name of ['gp_build','gp_render_start','gp_recover','gp_audition','gp_audio_compare','gp_patch','gp_audit','gp_playability','gp_variation_test']){
+      if(!tools.some(t=>t.name===name)) throw Error('Missing MCP tool '+name)
+    }
     const status=await call('gp_status')
     console.log(tools.map(t=>t.name),status)
     if(!status.python) throw Error('Set GP8_PYTHON to a Python 3 executable')

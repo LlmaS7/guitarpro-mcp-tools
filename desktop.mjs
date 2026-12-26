@@ -1,8 +1,8 @@
-import {spawn,execFile,execFileSync} from 'node:child_process'
+import {execFile,execFileSync} from 'node:child_process'
 import {existsSync} from 'node:fs'
-import {basename,join,isAbsolute} from 'node:path'
+import {join,isAbsolute} from 'node:path'
 import {promisify} from 'node:util'
-import {setTimeout as delay} from 'node:timers/promises'
+import {shell,modePolicy} from './jobs.mjs'
 // Prefer an explicit full path. Windows registers the .gp open command on install.
 export function findExecutable(){
   if(process.platform!=='win32') return undefined
@@ -23,32 +23,33 @@ export function findExecutable(){
 }
 
 // Advisory only. The actual exporter checks again while holding its desktop mutex.
-export function desktopProbe(exe){
+export function desktopProbe(exe,jobs=[]){
   if(!exe) return {installed:false,running:null}
   try{
     const shell=join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe')
     const count=execFileSync(shell,['-NoProfile','-NonInteractive','-Command',
-      "[Diagnostics.Process]::GetProcessesByName('GuitarPro').Length"],
+      "$windows=@([Diagnostics.Process]::GetProcessesByName('GuitarPro')|ForEach-Object {"+
+      "$name=if($_.MainWindowTitle -cmatch '^([a-f0-9-]{36}) - Guitar Pro 8$'){$Matches[1]}else{$null};"+
+      "@{pid=$_.Id;born=$_.StartTime.ToUniversalTime().Ticks.ToString();hwnd=$_.MainWindowHandle.ToInt64().ToString();id=$name}});"+
+      "ConvertTo-Json -InputObject $windows -Compress"],
       {encoding:'utf8',windowsHide:true,timeout:3000}).trim()
-    if(/^\d+$/.test(count)) return {installed:true,running:Number(count)>0}
+    const windows=JSON.parse(count)
+    if(!Array.isArray(windows)) throw Error('Process state unavailable')
+    for(const j of jobs) j.live=windows.some(w=>w.id===j.jobId&&w.pid===j.pid&&w.born===j.born&&w.hwnd===j.hwnd)
+    return {installed:true,running:windows.length>0,count:windows.length}
   }catch{ /* A restricted environment can prevent the read-only process check. */ }
   return {installed:true,running:null}
 }
 
-export async function openDesktop(path){
+export async function openDesktop(file){
   const exe=findExecutable()
-  if(!exe || process.platform!=='win32') return {status:'unavailable',hint:'Set GP8_EXE on Windows'}
+  if(!exe) return {status:'unavailable',hint:'Set GP8_EXE on Windows'}
+  if(modePolicy()==='offline') return {status:'disabled'}
   try{
-    const child=spawn(exe,['--open',path],{stdio:'ignore',detached:true,shell:false})
-    await new Promise((ok,bad)=>{child.once('spawn',ok);child.once('error',bad)})
-    child.unref()
-    const name=basename(path,'.gp')
-    for(let i=0;i<6;i++){
-      await delay(600)
-      const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',
-        '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process GuitarPro -ErrorAction SilentlyContinue | Where-Object {$_.Responding} | ForEach-Object {$_.MainWindowTitle}'],{windowsHide:true,timeout:2500}).catch(()=>({stdout:''}))
-      if(stdout.split(/\r?\n/).some(line=>line.startsWith(name+' - Guitar Pro 8'))) return {status:'window_confirmed',pid:child.pid}
-    }
-    return {status:'sent_unconfirmed',exitCode:child.exitCode}
-  }catch(e){return {status:'launch_failed',reason:e.message}}
+    const {stdout}=await promisify(execFile)(shell(),['-NoProfile','-NonInteractive','-File',
+      join(import.meta.dirname,'gp8.ps1'),exe,file,'-Action','open','-Policy',modePolicy(),'-IdleWaitMs','10000'],
+      {windowsHide:true,timeout:25000,encoding:'utf8'})
+    const hit=stdout.trim().match(/^confirmed (\d+)$/)
+    return hit?{status:'window_confirmed',pid:Number(hit[1])}:{status:'sent_unconfirmed'}
+  }catch(e){return {status:'launch_failed',reason:(e.stderr||e.message).slice(0,512)}}
 }

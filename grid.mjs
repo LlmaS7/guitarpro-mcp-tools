@@ -1,4 +1,6 @@
 // Timestamps are supplied by the caller. No pitch detection, synthesis or gap filling.
+import {divisions,quarter,mixedClock} from './mixed-grid.mjs'
+import {positionShift} from './timing.mjs'
 import { z } from 'zod'
 const midi=z.int().min(0).max(127)
 export const label=z.string().trim().min(1).max(120).regex(/^[^"\\\x00-\x1f<>]+$/u)
@@ -14,15 +16,19 @@ export const gridSchema=z.strictObject({
   title:label, bpm:z.number().int().min(20).max(300),
   tempoMap:tempoMapSchema.optional(),
   meter:meterSchema,
-  grid:z.literal([8,16,32]).default(16).describe('Smallest note denominator'),
-  originMs:z.int().min(0).default(0), bars:z.int().min(1).max(512).optional(),
+  grid:z.union([z.literal([8,16,32,64]),z.literal('auto')]).default(16).describe('Fixed denominator, or auto for mixed straight and 3/5/6/7-tuplets per quarter'),
+  preference:z.enum(['performanceFaithful','balanced','easyToPlay']).default('balanced'),
+  originMs:z.int().min(-96000).default(0).describe('First bar downbeat in recording ms. Negative values allow a pickup with leading rests.'), bars:z.int().min(1).max(512).optional(),
   tracks:z.array(z.strictObject({
     name:label, program:midi.default(25), capo:z.int().min(0).max(12).default(0),
     tuning:z.array(midi).min(1).max(8).default([64,59,55,50,45,40]).describe('Open MIDI pitches from string 1, before capo'),
     maxFret:z.int().min(1).max(36).default(24),
+    subdivisions:z.array(z.strictObject({bar:z.int().min(1).max(512),beat:z.int().min(1).max(32),division:z.literal(divisions)})).max(2048).optional()
+      .describe('Auto grid overrides by 1-based quarter within bar'),
     events:z.array(z.strictObject({
       startMs:z.number().nonnegative(),endMs:z.number().positive(),
       pitches:z.array(midi).min(1).max(8).describe('Sounding MIDI pitches, simultaneous with equal length'),
+      strings:z.array(z.int().min(1).max(8)).min(1).max(8).optional().describe('Hard string assignments in pitch order, highest string is 1'),
       brush:z.strictObject({direction:z.enum(['down','up']),ticks:z.int().min(1).max(3840)}).optional()
         .describe('Chord strum in ticks (960 per quarter). Applied only at the attack.'),
       confidence:z.number().min(0).max(1).optional()
@@ -33,7 +39,8 @@ const fail=msg=>{throw Error(msg)}
 const pitch=n=>['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][n%12]+(Math.floor(n/12)-1)
 
 // Enumerate feasible string assignments. Limit the search for pathological tunings.
-function shapes(t,{pitches,where,brush}){
+function shapes(t,{pitches,where,brush,strings:fixed}){
+  if(fixed&&fixed.length!==pitches.length) fail(where+' strings and pitches must have equal lengths')
   const choices=[]
   let budget=10000
   function visit(notes,mask){
@@ -49,6 +56,7 @@ function shapes(t,{pitches,where,brush}){
       return
     }
     t.tuning.forEach((open,i)=>{
+      if(fixed&&fixed[notes.length]!==i+1) return
       const fret=pitches[notes.length]-open-t.capo
       if(fret>=0 && fret<=t.maxFret && !(mask & (1<<i)))
         visit([...notes,{fret,string:i+1}],mask|(1<<i))
@@ -59,20 +67,27 @@ function shapes(t,{pitches,where,brush}){
   return choices.sort((a,b)=>a.cost-b.cost).slice(0,32)
 }
 
-function finger(t,events){
-  let prev=[]
+function finger(t,events,preference){
+  let prev=[],before
+  const weight={performanceFaithful:.7,balanced:1,easyToPlay:1.6}[preference]
   for(const e of events){
     const next=shapes(t,e)
     for(const n of next){
       let best=Infinity
       for(const p of prev){
         const shift=n.pos && p.pos?Math.abs(n.pos-p.pos):0
-        const cost=p.total+shift+Math.abs(n.notes[0].string-p.notes[0].string)*.45
+        const gap=Math.max(0,e.startMs-before.endMs)
+        const travel=Math.max(40,gap+(before.endMs-before.startMs)*.33)
+        const distance=positionShift(p.pos,n.pos,t.capo)
+        const shiftCost=shift*Math.min(1.5,180/travel)+Math.max(0,distance-50)*.1*(160/travel)
+        const skip=Math.abs(n.notes[0].string-p.notes[0].string)
+        const cost=p.total+weight*(shiftCost+skip*.45+Math.max(0,skip-1)*Math.max(0,1-travel/125))
         if(cost<best){best=cost;n.prev=p}
       }
       n.total=n.cost+(prev.length?best:0)
     }
     prev=next
+    before=e
   }
   let tail=prev.sort((a,b)=>a.total-b.total)[0]
   for(let i=events.length-1;i>=0;i--){
@@ -90,7 +105,7 @@ export function gridClock({bpm,tempoMap=[],meter:[num,den],grid,originMs}){
     const last=segments.at(-1),unit=(change.bar-1)*perBar
     segments.push({ms:last.ms+(unit-last.unit)*last.step,unit,step:240000/change.bpm/grid})
   }
-  function snap(ms){
+  function raw(ms){
     let lo=0,hi=segments.length
     while(hi-lo>1){
       const mid=(hi+lo)>>1
@@ -98,19 +113,29 @@ export function gridClock({bpm,tempoMap=[],meter:[num,den],grid,originMs}){
       else hi=mid
     }
     const s=segments[lo],relative=(ms-s.ms)/s.step
-    const units=Math.round(relative)
-    return {unit:s.unit+units,error:Math.abs(relative-units)*s.step,step:s.step}
+    return {unit:s.unit+relative,step:s.step}
   }
-  return {perBar,step,snap}
+  function snap(ms){
+    const p=raw(ms),unit=Math.round(p.unit)
+    return {unit,error:Math.abs(p.unit-unit)*p.step,step:p.step}
+  }
+  return {perBar,step,snap,raw}
 }
 
 export function quantize(input){
   const parsed=gridSchema.parse(input)
   const {title,bpm,tempoMap,meter,grid,originMs,tracks}=parsed
-  const {perBar,step,snap}=gridClock(parsed)
+  const auto=grid==='auto'
+  const clock=gridClock({...parsed,grid:auto?4*quarter:grid})
+  const {perBar,step}=clock
+  const subdivisions=[],positions=[]
   let bars=input.bars??1, maxErrorMs=0, reviewCount=0
   const review=[]
   const prepared=tracks.map((t,ti)=>{
+    if(!auto&&t.subdivisions?.length) fail('Subdivision overrides require grid:auto')
+    const mixed=auto?mixedClock(clock,t,ti):null
+    if(mixed) subdivisions.push(...mixed.plan)
+    const {snap}=mixed||clock
     let end=0
     const events=t.events.map((e,i)=>{
       const where='track '+(ti+1)+' event '+(i+1)
@@ -128,7 +153,8 @@ export function quantize(input){
     const required=Math.ceil(end/perBar)
     if(required>512 || required>(input.bars??512)) fail(t.name+' requires '+required+' bars')
     bars=Math.max(bars,required)
-    finger(t,events)
+    finger(t,events,parsed.preference)
+    positions.push(events.map(e=>[e.start,e.stop]))
     for(const e of events){
       const reasons=[]
       if(e.confidence!==undefined && e.confidence<.8) reasons.push('low confidence')
@@ -140,25 +166,38 @@ export function quantize(input){
         if(review.length<40) review.push({at:e.where,bar:1+Math.floor(e.start/perBar),ms:e.startMs,errorMs:e.errorMs,reasons})
       }
     }
-    return {t,events}
+    return {t,events,mixed}
   })
   if(tempoMap?.at(-1)?.bar>bars) fail('Tempo change outside score. Specify bars for trailing silence.')
-  const parts=prepared.map(({t,events})=>{
+  if(tracks.some(t=>t.subdivisions?.some(s=>s.bar>bars))) fail('Subdivision override outside score')
+  const parts=prepared.map(({t,events,mixed})=>{
     const lines=Array.from({length:bars},()=>[])
     let cursor=0
     function emit(until,notes,brush){
       let tie=false
       while(cursor<until){
-        const remaining=Math.min(until-cursor,perBar-cursor%perBar,grid)
-        let size=2**Math.floor(Math.log2(remaining))
-        while((cursor%perBar)%size) size/=2
+        let size,denominator,tuplet
+        if(mixed){
+          const cell=mixed.cell(cursor,until)
+          size=cell.units
+          denominator=cell.denominator
+          tuplet=cell.tuplet
+        }else{
+          const remaining=Math.min(until-cursor,perBar-cursor%perBar,grid)
+          size=2**Math.floor(Math.log2(remaining))
+          while((cursor%perBar)%size) size/=2
+          denominator=grid/size
+        }
         const ns=notes?.map(n=>n.fret+'.'+n.string+(tie?'{t}':''))
         let token=!ns?'r':ns.length===1?ns[0]:'('+ns.join(' ')+')'
+        const effects=[]
+        if(tuplet) effects.push('tu '+tuplet)
         if(brush && !tie){
-          if(brush.ticks>=3840*size/grid) fail('Strum must be shorter than its first notated beat')
-          token+='{'+(brush.direction==='down'?'bd':'bu')+' '+brush.ticks+'}'
+          if(brush.ticks>=3840*size/(auto?4*quarter:grid)) fail('Strum must be shorter than its first notated beat')
+          effects.push((brush.direction==='down'?'bd':'bu')+' '+brush.ticks)
         }
-        lines[Math.floor(cursor/perBar)].push(':'+grid/size+' '+token)
+        if(effects.length) token+='{'+effects.join(' ')+'}'
+        lines[Math.floor(cursor/perBar)].push(':'+denominator+' '+token)
         cursor+=size
         tie=true
       }
@@ -167,5 +206,7 @@ export function quantize(input){
     emit(bars*perBar)
     return {name:t.name,program:t.program,capo:t.capo,tuning:t.tuning.map(pitch),bars:lines.map(l=>l.join(' '))}
   })
-  return {doc:{title,bpm,tempoMap,meter,tracks:parts},qa:{stepMs:step,maxErrorMs,reviewCount,review}}
+  const qa={maxErrorMs,reviewCount,review,preference:parsed.preference,
+    ...(auto?{subdivisions:subdivisions.slice(0,256),totalSubdivisions:subdivisions.length}:{stepMs:step})}
+  return {doc:{title,bpm,tempoMap,meter,tracks:parts},qa,positions:auto?positions:undefined}
 }

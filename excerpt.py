@@ -109,7 +109,8 @@ def build(raws, params):
         check(solo is None or 1<=solo<=len(order),'Track outside score')
         selected = [solo-1] if solo else range(len(order))
         has_solo = any(t.findtext('PlaybackState')=='Solo' for t in index.values())
-        start,end = params['start'],params['end']
+        start = params['start']
+        end = params['ends'][variant] if 'ends' in params else params['end']
         bars = root.find('MasterBars')
         check(0<=start<end<=len(bars),'Bar outside score')
         offset = len(masters)
@@ -124,8 +125,17 @@ def build(raws, params):
             get(t,'PlaybackState').text = 'Default' if enabled else 'Mute'
             t.set('id',str(len(tracks)))
             get(t,'SystemsLayout').text = ''
-            if variant and t.find('MidiConnection') is not None:
-                get(t.find('MidiConnection'),'Port').text = str(1+variant)
+            # A variation is not a physical MIDI port. GP8 can exit while
+            # loading fictitious ports 3/4. Keep each source device and
+            # rotate channel pairs, reserving GM 10 for percussion. Takes
+            # are strictly sequential, so larger batches can reuse channels.
+            midi = t.find('MidiConnection')
+            if variant and midi is not None:
+                channels = [str(n) for n in range(16) if n != 9]
+                old = [midi.findtext(k) for k in ('PrimaryChannel', 'SecondaryChannel')]
+                if all(v in channels for v in old):
+                    for tag, v in zip(('PrimaryChannel', 'SecondaryChannel'), old):
+                        get(midi, tag).text = channels[(channels.index(v) + 2*first_track) % len(channels)]
             automate(t,start,end,offset,False)
             tracks.append(t)
         check(len(tracks)<=24,'Too many tracks in one pass')

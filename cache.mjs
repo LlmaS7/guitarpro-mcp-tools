@@ -5,6 +5,7 @@ import {source} from './engine.mjs'
 import {excerpt} from './audition.mjs'
 import {hash,renderer} from './render.mjs'
 import {analyzeWav} from './wav.mjs'
+import {storage} from './workspace.mjs'
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const digest=/^[a-f0-9]{64}$/
@@ -18,7 +19,7 @@ function check(ok,what){
 // Windows TEMP often uses an 8.3 alias. Verify every ancestor without following
 // links, then use the full spelling for all subsequent path comparisons.
 function cacheRoot(){
-  const root=path.resolve(process.env.GP8_HOME||import.meta.dirname)
+  const root=storage().base
   for(let dir=root;;dir=path.dirname(dir)){
     const st=fs.lstatSync(dir)
     check(st.isDirectory()&&!st.isSymbolicLink(),dir)

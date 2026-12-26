@@ -1,4 +1,6 @@
 import {importer,exporter,model} from '@coderline/alphatab'
+import {writtenTicks} from './timing.mjs'
+import {beatInfo,noteInfo} from './techniques.mjs'
 import {z} from 'zod'
 import {label,meterSchema,tempoMapSchema} from './grid.mjs'
 export const bar=z.string().trim().min(1).max(3000).regex(/^[^\\|<>"\x00-\x1f]+$/).describe('One alphaTex bar. Start with explicit :duration. Use fret.string, (chord), r for rest, {t} for tie. No pipes or directives.')
@@ -29,7 +31,7 @@ function pitch(t,st,n){
   const art=t.percussionArticulations[index]
   return {midi:art?.outputMidiNumber??index,articulation:art?.id??index,drum:art?.elementType}
 }
-export function detail(s,start,count,track){
+export function detail(s,start,count,track,extended=false){
   if(start>s.masterBars.length || track>s.tracks.length) throw Error('Bar or track outside score')
   const rows=[]
   for(const [i,b] of s.masterBars.entries()){
@@ -42,11 +44,12 @@ export function detail(s,start,count,track){
         for(const [v,voice] of (st.bars[i]?.voices??[]).entries()){
           if(voice.isEmpty) continue
           row.voices.push({track:j+1,staff:k+1,voice:v+1,beats:voice.beats.map(d=>({
+            ...(extended?beatInfo(d,st):{}),
             tick:d.playbackStart,ticks:d.playbackDuration,dynamic:d.dynamics,
             brush:d.brushType?{type:model.BrushType[d.brushType],ticks:d.brushDuration}:undefined,
             whammy:d.whammyBarPoints?.map(p=>[p.offset,p.value]),
             notes:d.notes.map(n=>({
-              ...pitch(t,st,n),string:n.string>0?st.tuning.length+1-n.string:undefined,
+              ...(extended?noteInfo(n):{}),...pitch(t,st,n),string:n.string>0?st.tuning.length+1-n.string:undefined,
               fret:n.fret>=0?n.fret:undefined,tie:n.isTieDestination||undefined,
               pm:n.isPalmMute||undefined,ring:n.isLetRing||undefined,
               dead:n.isDead||undefined,hammer:n.isHammerPullOrigin||undefined,
@@ -113,7 +116,8 @@ export function compile(raw){
       const where='Track '+(i+1)+' bar '+(j+1)
       const beats=b.voices[0].beats
       const actual=beats.reduce((sum,d)=>sum+d.playbackDuration,0)
-      if(actual!==ticks) throw Error(where+' has '+actual+' ticks, expected '+ticks+' (960 per quarter)')
+      const exact=beats.reduce((sum,b)=>sum+writtenTicks(b),0)
+      if(actual!==ticks&&(!beats.some(b=>b.hasTuplet)||Math.abs(exact-ticks)>1e-6)) throw Error(where+' has '+actual+' ticks, expected '+ticks+' (960 per quarter)')
       const notes=beats.flatMap(d=>d.notes)
       if((input.bars[j].match(/\{[^}]*\bt\b[^}]*\}/g)??[]).length!==notes.filter(n=>n.isTieDestination&&n.tieOrigin).length)
         throw Error(where+' invalid tie')

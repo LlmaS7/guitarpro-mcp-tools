@@ -17,7 +17,7 @@
 
 这是一个在本机运行的 MCP 服务。你可以把现有记谱或带时间戳的音符交给它，导出 Guitar Pro 乐谱，再按小节检查和修订。每次保存都会生成新的版本 ID 和文件。
 
-**音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。可选的 WAV 分析工具能找出能量突增的位置，帮助核对起音，但无法从波形中识别音高。纯文本 MCP 客户端也可以使用记谱工具。
+**音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。WAV 对比工具能测量能量突增和单一主导音高，并标出低置信度片段。纯文本 MCP 客户端也可以使用记谱工具。
 
 ## 快速开始
 
@@ -30,7 +30,7 @@ npm ci
 npm run doctor
 ```
 
-自检会启动一个本地 stdio 客户端，列出 15 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
+自检会启动一个本地 stdio 客户端，列出 25 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
 
 **接入客户端。** 在仓库目录运行下列命令之一，将打印出的条目合并到客户端配置中。已有 `guitarpro` 条目时请替换旧条目，避免重复注册。重启客户端后，调用 `gp_status` 查看输入和输出目录。
 
@@ -43,7 +43,9 @@ npm run doctor
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `GP8_HOME` | 数据目录的绝对路径，包含 `inbox/` 和 `output/`。默认使用仓库根目录。 |
+| `GP8_WORKSPACE` | 项目目录绝对路径，数据写入项目内的 `.tmp/guitarpro-mcp/`。 |
+| `GP8_HOME` | 安装目录外的完整数据路径，直接使用其中的 `inbox/` 和 `output/`。 |
+| `GP8_DESKTOP` | 默认 `unattended`，另可选 `nonIntrusive`、`interactive` 和 `offline`。 |
 | `GP8_EXE` | GuitarPro.exe 完整路径。未设置时检查 Program Files 和 Windows 文件关联。 |
 | `GP8_PYTHON` | Python 可执行文件。Windows 默认用 `python`，其他平台用 `python3`。 |
 | `GP8_PWSH` | 可选的 PowerShell 完整路径。先查找已安装的 PowerShell 7 和 PATH 中的 `pwsh.exe`，最后尝试 Windows PowerShell。 |
@@ -86,6 +88,70 @@ npm run doctor
 | `gp_tags` | 读取署名与页眉模板，按指定字段修改元数据和 GP8 页眉并另存。 |
 | `gp_history` | 查找最近版本、父版本 ID 和可编辑状态。 |
 | `gp_open` | 校验输出文件后，通过 Windows 请求 GP8 打开。 |
+| `gp_patch` | 按位置修改原生谱并检查差异。 |
+| `gp_playability`、`gp_audit` | 检查演奏难度或综合审谱。 |
+| `gp_audio_compare` | 比较主导音高、频谱、起音和电平。 |
+| `gp_variation_test` | 对照内存中的多个编辑版本。 |
+| `gp_render_start`、`gp_render_status`、`gp_render_result`、`gp_render_cancel` | 提交、跟踪、读取和取消渲染。 |
+| `gp_recover` | 检查或安全处理当前会话保留的窗口。 |
+
+## 1.6 工作目录和清理
+
+重连 MCP 后，先运行 `gp_status`。检查 `version`、`workspace`、`workspaceOrigin`、`inbox` 和 `output`。服务按下面的顺序定位工作区。
+
+1. `GP8_HOME` 直接指向现有数据目录，要求在安装目录之外。其余方式都在工作目录下使用 `.tmp/guitarpro-mcp/`。
+2. `GP8_WORKSPACE` 明确指定工作目录。
+3. 客户端提供的单一本地工作区。多个互不包含的根目录不自动任选一个。
+4. 启动时的当前目录，安装目录和磁盘根目录除外。
+5. 安装目录内未纳入版本控制的 `workspace.local.json`，例如 `{"workspace":"D:/Music/Current"}`。最后才使用用户主目录下的 `GuitarPro-Workspace`。
+
+`inbox` 放输入谱和 WAV，`output` 放版本、完整导出和缓存，`jobs` 按任务 ID 隔离 GP8 临时谱、整段中间 WAV 和进度。旧安装目录内的输入和输出不会自动移动或删除。迁移时请先备份，按需将项目资料放在新目录，保留输出 UUID 和同名清单。
+
+每次导出核对谱面哈希、窗口状态和 WAV，切片或发布成功、确认测试窗口已关闭后立即释放专用任务文件。遇到用户修改、进程身份不明、内容不完整、额外文件、链接或窗口未关闭，保留现场供检查。`gp_status.jobs` 可查路径。
+
+自动回收只针对 1.6 新建且校验通过的短试听缓存。运行新的制谱、修谱、转写或渲染任务时触发，默认保留 24 小时，超过 256 MiB 优先回收旧片段。刷新后被替代的缓存也会回收。最近 15 分钟内生成的片段受保护。只读、预检和仅查缓存的请求不回收。输入、谱面版本和完整导出不参与自动过期。需要永久保留的短片段请另存。
+
+## 原生谱局部编辑与审谱
+
+对 `.gp` 调用 `gp_inspect`，指定 `start`、`count`、`track` 和 `timing:true`。可核对声部、扫弦时长、泛音节点、按弦与理论发声音高、推弦控制点、击勾弦连接、左右手指法等。下例假定目标音确实位于一弦。真实操作建议带上读取结果中的 `sha256` 作为 `expectedSha256`。
+
+```json
+{"ref":"take.gp","dryRun":true,"edits":[{"op":"setHarmonic","track":1,"bar":1,"voice":1,"offsetTicks":0,"string":1,"type":"Pinch","harmonicFret":4}]}
+```
+
+`gp_patch` 按顺序执行，各编辑定位到修改后的当前状态。轨、小节、谱表、声部、拍序和弦号从 1 开始。选用 `beat` 或小节内的 `offsetTicks`，四分音符为 960 ticks。休止也占拍序，倚音位置不唯一时用拍序。写入时只复制被修改的引用路径，并回读核对其他声部。对照 `changedBars` 和 `changes` 后以 `dryRun:false` 另存。不会覆盖输入文件。
+
+| 操作 | 主要参数 |
+| --- | --- |
+| `replaceNote` | 用 `string` 定位，修改 `fret`、`newString` 或按弦 `midi` |
+| `replaceBeat`、`replaceRange` | 前者替换 `notes`，后者指定原 `count` 和新 `beats`，每拍附时值。空音符数组表示休止 |
+| `setDuration` | `ticks`，或 `duration`、`dots`、`tuplet:[3,2]`。完成后声部总时值必须保持一致 |
+| `setHarmonic`、`setBend` | `type`、`harmonicFret` 或 `points:[[0,0],[30,4],[60,0]]`，横轴 0–60，纵轴按四分之一音计。最多四点，中间两点须等高 |
+| `setTechnique`、`setFingering` | `vibrato`、`slide` 位标志、`palmMute`、`hammer`、`tap`、`tremolo`、`wah` 等，左右手 `left`、`right` 可用 P/I/M/A/C |
+| `setDynamic`、`setText`、`setBrush` | `dynamic`、`text` 或 `type:"BrushDown"` 和 `ticks` |
+| `setAutomation` | 用 `position` 指定小节内比例，`Tempo` 为全谱整数 BPM，`Volume`、`Pan` 用 0–1，`Sound` 只能引用轨上已有音色 |
+
+弦品编辑适用于有明确调弦的乐器。局部变调夹、嵌套连音和需重建整条延音关系的替换会受到限制。私有演奏标记可能无法被解析器识别。请用 GP8 检查排版与实际发声。
+
+`gp_transcribe` 支持 `grid:"auto"`，对每个四分拍选择常规细分或三、五、六、七连音。每小节须包含整数个四分拍。可在单轨提供 `subdivisions:[{"bar":1,"beat":2,"division":5}]`。用事件 `strings` 按音高数组顺序锁定每个音的弦号。全局 `preference` 支持 `performanceFaithful`、默认 `balanced` 和 `easyToPlay`。负 `originMs` 可把首小节起点放在录音开始前，弱起前用休止补齐。
+
+`gp_playability` 结合音符间隔、休止和弦长估算换把距离，同音替代仅供复核。`gp_audio_compare` 使用与 A/B 相同的 `left`、`right`，单次 100–30000 ms。可附 `ref` 与 `startBar` 或 `scoreStartMs` 映射到小节。曲线为相对毫秒、估计 Hz 和置信度。多个声源混合、泛音突出或静音时可能返回空值，不自动改音。
+
+`gp_audit` 可带 `track`、`startBar`、`endBar`、`compareTo`、`renderFile` 和 `evidence`。两版的署名、布局、音色和其他轨道会进行比较。`renderFile` 用已发布的完整 WAV 文件名，核对音频与谱面哈希。`evidence` 接收两个 WAV 窗口，比较的是这两个窗口，需先确定时间对齐。缺少依据的项目列在 `unchecked` 中。
+
+## 多区间试听与异步导出
+
+`gp_audition` 可传 `ranges:[{"startBar":1,"count":1},{"startBar":5,"count":2}]`，优先于顶层起止参数。最多 8 段、4 个版本、16 种组合。结果先按区间再按版本排序，每段只和该段第一版比较。每段最长 10 秒，内嵌音频合计最长 40 秒。原生合并导出的上下文与间隔合计不超过 180 秒、24 轨。
+
+`gp_variation_test` 可直接试验内存中的演奏技法或混音修改，不生成谱面版本。省略编辑的条目为原谱。可用 `references` 为每个区间指定一个对齐的 WAV 窗口，按音高绝对偏差的中位数排序。音高依据不足的版本不参与排序。示例只做预检。
+
+```json
+{"ref":"take.gp","variants":[{"name":"原版"},{"name":"较弱","edits":[{"op":"setDynamic","track":1,"bar":1,"beat":1,"dynamic":"MP"}]}],"startBar":1,"count":1,"dryRun":true}
+```
+
+长任务用 `gp_render_start` 提交 `gp_render` 的参数。用 `jobId` 调用 `gp_render_status`、`gp_render_result` 或 `gp_render_cancel`。取消可能需要等 GP8 完成安全收尾。不同请求共享桌面互斥锁。默认假设用户没有操作电脑。可以按需设置 `desktopMode` 为 `nonIntrusive`、`interactive` 或 `offline`，也可用环境变量 `GP8_DESKTOP`。离线策略禁止新启动，仍允许读缓存。
+
+遇到错误，先看 `code`、`stage`、`actualFormat`、`attempts` 和 `retained`。用 `gp_recover` 的 `inspect` 或 `collect_diagnostics` 查看任务。只有同一个服务会话确认归属、临时谱未改、进程和受支持的对话框均匹配时，才可尝试 `resume`、`retry_format`、`cancel_export` 或 `close_clean_copy`。批量试听中断后只能安全取消再重做。重连会丢失内存中的操作权限，未知窗口留给用户处理。
 
 ## 对齐现场演奏的节奏
 
@@ -131,7 +197,7 @@ npm run doctor
 
 ## 快速复听与 A/B 对比
 
-升级后重连 MCP 并确认 `gp_status` 返回 1.4.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
+升级后重连 MCP 并确认 `gp_status` 返回 1.6.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
 
 ```json
 {"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
@@ -142,7 +208,7 @@ npm run doctor
 - 适用范围为线性 .gp、单谱表轨道、小节线处的四分音符速度变化、最多 16 轨且合并后最多 24 轨，多个版本的总线效果需相同。带反复、复杂速度曲线、外部音频或不同总线效果的版本，分别调用 `gp_render` 导出整曲，再用 `gp_listen` 按时间切片。定稿也建议按此流程核对。GP8 按谱面播放设置导出，`nativeRse:null` 表示没有独立确认每轨使用的引擎。
 - `gp_render` 和 `gp_audition` 默认 `cache:"reuse"`。可用 `cache:"only"` 禁止重新渲染，或用 `cache:"refresh"` 强制重做本次请求。缓存指向 `output/` 中的 WAV，命中前核对 SHA-256。更换音源或全局设置后可更新 `GP8_CACHE_EPOCH`。缓存不会自动删除历史 WAV。预检 `dryRun:true` 不启动 GP8，也不落盘音频。
 - 只有实际需要原生导出时才需先保存并关闭 GP8。服务在本机用临时副本操作 GP8 导出窗口，遇到已有实例时停止，不会关闭已有窗口。不录制系统声音。离线预览和命中缓存时可保持 GP8 打开。
-- 桌面导出会等键鼠空闲 1.2 秒，持续有输入约 5 秒则取消。GP8 启动时可能取得焦点，请在导出期间暂停打字。工具会核对谱窗、对话框和临时谱，发现异常就中止。如有窗口保留，请先检查再重试。
+- 默认假设用户放开键鼠，不等待空闲，也不会锁住键鼠。GP8 打开时可能取得焦点。MCP 核实临时谱、进程、窗口和对话框，读取到 WAV 后才允许提交。需要等待空闲时选 `nonIntrusive`，可用 `GP8_IDLE_WAIT_MS` 限制等待时间。
 - 原生预检返回 `wouldLaunch:true` 表示本次请求需要桌面导出。可通过 `desktop.installed` 和 `desktop.running` 检查安装和运行情况。运行状态为 `null` 表示无法确定。命中缓存或仅查询缓存时跳过进程检查。
 
 用 `gp_ab_compare` 对照参考 WAV 和渲染结果。把右侧文件名替换为实际的输出文件名。用 `gp_audition` 的 `clips[].file` 和 `startMs` 可直接定位缓存片段，`scoreStartMs` 是原谱时间。
@@ -162,7 +228,7 @@ npm run cache -- take.gp
 npm run cache -- --apply take.gp
 ```
 
-工具会保留谱子、版本记录、输入录音、其他版本仍引用的片段和失去索引的 WAV。内容完全相同的谱子需要一起指定才能清理其共享缓存。切换渲染环境或更改缓存版本后，原有的缓存可能无法匹配。遇到索引损坏或文件被改动时可能中止清理。清理功能只在本机命令行提供。
+工具会保留谱子、版本记录、输入录音、其他版本仍引用的片段和失去索引的 WAV。内容完全相同的谱子需要一起指定才能清理其共享缓存。切换渲染环境或更改缓存版本后，原有的缓存可能无法匹配。遇到索引损坏或文件被改动时可能中止清理。指定谱面手动清理仍只在本机命令行提供。
 
 ## 鼓轨与试听
 
@@ -182,23 +248,25 @@ npm run cache -- --apply take.gp
 
 选中的音频会以 PCM16 连同测量结果发送给宿主，请使用支持音频的客户端。默认截取 4 秒，每次可取 50–10000 毫秒，PCM 数据上限为 2,205,000 字节。高采样率录音请缩短片段。输入 WAV 最大为 128 MiB。
 
-桌面导出为实验功能，已在简体中文版 GP8 实测，也支持识别英文菜单。界面变化或焦点切换可能导致导出中断。重试前请关闭选区导出、分轨导出、倒计时和节拍器。实际音色取决于乐谱的 RSE 或 MIDI 设置。`nativeRse: null` 表示工具没有独立确认音源。导出失败会直接报错，不会切换到 SF2。
+桌面导出为实验功能，已在简体中文版 GP8 实测，也支持识别英文菜单。界面变化或焦点切换可能导致导出中断。重试前请关闭选区导出、分轨导出、倒计时和节拍器。GP8 对纯 MIDI 谱可能禁用音频菜单，这时只在临时副本中请求 RSE，返回 `rseCopy` 和 `renderInputSha256`，源文件保持不变。`nativeRse: null` 表示工具没有独立确认音源。导出失败会直接报错，不会切换到 SF2。
 
 ## 音频转写与使用边界
 
 1. 通过支持音频的客户端把录音交给模型。需要用波形复核时间时，再将 WAV 放入 `inbox/`。服务本身没有内置模型或音频上传接口。
 2. 调用 `gp_transcribe`，在 `input` 内传入 `title`、`bpm` 和 `tracks`。每轨包含 `name` 和按时间排序的 `events`。每个事件使用绝对毫秒数 `startMs`、`endMs`、实际发声的 MIDI 音高数组 `pitches` 和可选置信度 `confidence`（0–1）。同起止的音合并为和弦，其他重叠声部拆轨。没有事件的空档按休止处理。
-3. 用 `originMs` 指定首小节第一拍，`grid` 选 8、16 或 32。先设 `dryRun: true`，检查 `qa.review`、`reviewCount` 和 `maxErrorMs`。列表最多显示前 40 个待复核事件。保存前请对照录音确认不确定的音高。
+3. 用 `originMs` 指定首小节第一拍，`grid` 选 8、16、32、64 或 `"auto"`。先设 `dryRun: true`，检查 `qa.review`、`reviewCount` 和 `maxErrorMs`。列表最多显示前 40 个待复核事件。保存前请对照录音确认不确定的音高。
 
 - 制谱和转写最多支持 8 轨、512 小节，每轨单声部，全曲固定拍号，可在小节线处变速。转写每轨最多 4096 个事件。指法算法只搜索有限候选，实际可演奏性仍需乐手判断。
 - 调弦从一弦开始。转写使用夹变调夹前的空弦 MIDI 值，制谱使用音名数组，纯五线谱可填 `[]`。小节开头显式写时值，弦品用 `品号.弦号`，延音重复同一品弦并加 `{t}`。轨号和小节号从 1 开始，每四分音符 960 ticks。
-- 可读取 16 MiB 以内的 GP、GP3–5、GPX、未压缩 MusicXML 和 alphaTex。已有 GP 文件可检查、修改元数据和调整兼容的混音参数。逐小节修订仅支持本服务制谱、转写及其可编辑的后续版本。复杂效果可能无法完整解析。
-- WAV 支持 PCM 16/24/32 位和 float32，最大 128 MiB。默认分析 30 秒，单次最多 120 秒，分辨率 10 ms。噪声和打击乐也可能造成能量突增。
+- 可读取 16 MiB 以内的 GP、GP3–5、GPX、未压缩 MusicXML 和 alphaTex。已有 GP 文件可检查、修改元数据和调整兼容的混音参数。原生 .gp 可用 `gp_patch` 局部编辑。`gp_revise` 仍要求可编辑的制谱或转写版本。复杂效果可能无法完整解析。
+- WAV 支持 PCM 16/24/32 位和 float32，分段读取普通 RIFF WAV 最大 4 GiB。原生导出和整份缓存验证仍受 128 MiB 限制。默认分析 30 秒，单次最多 120 秒，分辨率 10 ms。噪声和打击乐也可能造成能量突增。
 - 保存时产生 GP 和 JSON，编译的乐谱另有 alphaTex 文件。JSON 可能含原始时间戳，请妥善保管。服务会校验已保存 GP 的哈希值，手工编辑时请换名另存到输入目录。
-- 适合在本地处理可信文件。客户端可能将工具结果交给模型提供商。常规请求限时 30 秒，GP8 模式限时 115 秒。桌面状态 `sent_unconfirmed` 表示已发出请求，但未确认对应文件窗口。
+- 适合在本地处理可信文件。客户端可能将工具结果交给模型提供商。常规任务预算 45 秒，桌面任务执行预算 190 秒，另留安全收尾时间。长任务建议使用异步工具。桌面状态 `sent_unconfirmed` 表示已发出请求，但未确认对应文件窗口。
 
 ## 开发与署名
 
 运行 `npm test` 执行单元和 stdio 集成测试。Windows 下运行 `npm run doctor -- --launch` 可保存并打开一份静音谱。实际回放和模型听辨准确率需要另外评估。
+
+主动运行 `npm run test:gp8 -- 1 --cancel --batch --long` 可在 Windows 测试临时谱、原生导出、取消、批量、缓存和关闭。用 `npm run test:gp8 -- 1 --from=MP3` 测试格式切换，也支持 FLAC 或 WAV。请先保存并关闭 GP8，预留无人操作的桌面。测试使用独立工作目录，异常时保留现场。
 
 项目保留上游 MIT 许可与版权声明，SVG 渲染部分改编自 [score-artifacts.ts](https://github.com/sgabenov/gpt-plugin-guitarpro-tab-composer/blob/4eef5c02749fbf69f5fe35e15015e79c7acf1f84/src/score-artifacts.ts)。使用 [alphaTab](https://github.com/CoderLine/alphaTab)、[MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) 和 [Zod](https://github.com/colinhacks/zod)，各依赖沿用各自许可证。本项目独立维护，与 Arobas Music 和 OpenAI 无官方关联。

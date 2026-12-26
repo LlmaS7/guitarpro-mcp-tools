@@ -27,3 +27,5 @@ coverage/
 *.atex
 *.alphatex
 *.midi
+workspace.local.json
+.tmp/

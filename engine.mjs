@@ -1,38 +1,49 @@
-import {hash,renderScore,wavInput} from './render.mjs'
+import {sweep,policy} from './cleanup.mjs'
+import {compareFiles} from './audio-compare.mjs'
+import {review,compareArchive} from './review.mjs'
+import {differences} from './techniques.mjs'
+import {patchScore,variants} from './patch.mjs'
+import {hash,renderScore,recoverScore,wavPath} from './render.mjs'
 import {audition,compareAudio,timeline} from './audition.mjs'
 import pkg from './package.json' with {type:'json'}
-import {analyzeWav} from './wav.mjs'
+import {analyzeFile} from './wav.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {isDeepStrictEqual} from 'node:util'
 import {compile,detail,summary,load,docSchema} from './score.mjs'
+import {writtenTicks} from './timing.mjs'
+import {quarter} from './mixed-grid.mjs'
 import {gridClock,quantize} from './grid.mjs'
 import {model} from '@coderline/alphatab'
 import {render} from './svg.mjs'
-import {findExecutable,openDesktop} from './desktop.mjs'
+import {findExecutable,openDesktop,desktopProbe} from './desktop.mjs'
+import {storage,safeDir,confined} from './workspace.mjs'
+import {listJobs,inspectJob,modePolicy} from './jobs.mjs'
 
 const python=process.env.GP8_PYTHON||(process.platform==='win32'?'python':'python3')
-const base=path.resolve(process.env.GP8_HOME||import.meta.dirname)
+const {base,workspace,origin}=storage()
 const inbox=path.join(base,'inbox'), output=path.join(base,'output')
-const io={inbox,output,read,source,python}
+const io={base,inbox,output,read,source,python,gpif,loadGp}
 const limit=16*1024**2
 function read(root,name,max=limit){
-  if(path.basename(name)!==name || /[:\\/\x00-\x1f]/.test(name)) throw Error('Use a filename only')
-  const f=path.join(root,name)
-  const rel=path.relative(fs.realpathSync(root),fs.realpathSync(f))
-  if(rel.startsWith('..')||path.isAbsolute(rel)) throw Error('File outside allowed directory')
+  const f=confined(root,name)
   const st=fs.statSync(f)
   if(!st.isFile()||st.size>max) throw Error('Expected a regular file up to '+max/1024**2+' MiB')
   return fs.readFileSync(f)
 }
 function gpif(bytes,changes={}){
-  const result=spawnSync(python,['-I',path.join(import.meta.dirname,'gpif.py')],{
+  const result=spawnSync(python,['-I','-B','-c',
+    'import sys,runpy;sys.path.insert(0,sys.argv[1]);runpy.run_module("gpif",run_name="__main__")',import.meta.dirname],{
     input:Buffer.concat([Buffer.from(JSON.stringify(changes)+'\n'),bytes]),windowsHide:true,timeout:8000,maxBuffer:limit})
   if(result.error) throw result.error
   if(result.status!==0) throw Error('GPIF: '+result.stderr.toString().slice(0,240))
   return result.stdout
+}
+function loadGp(bytes){
+  const view=gpif(bytes,{importView:true})
+  return load(view.length===2?bytes:view)
 }
 export function source(ref){
   const internal=/^[0-9a-f-]{36}$/.test(ref)
@@ -40,11 +51,11 @@ export function source(ref){
   const root=internal?output:inbox
   if(!/\.(gp[345x]?|musicxml|xml|atex|alphatex)$/i.test(file)) throw Error('Unsupported score extension')
   const bytes=read(root,file)
-  if(/\.gp$/i.test(file)) gpif(bytes)
-  else if(bytes[0]===80 && bytes[1]===75) throw Error('ZIP imports require .gp')
+  const native=/\.gp$/i.test(file)
+  if(!native&&bytes[0]===80 && bytes[1]===75) throw Error('ZIP imports require .gp')
   if(internal && JSON.parse(read(root,ref+'.json')).sha256!==hash(bytes))
     throw Error('GP changed outside MCP. Place the edited file in inbox under a new name.')
-  return {bytes,score:load(bytes),path:path.join(root,file)}
+  return {bytes,score:native?loadGp(bytes):load(bytes),path:path.join(root,file)}
 }
 async function save(result,args,meta){
   const {score,bytes,doc,tex,warnings=[]}=result
@@ -70,14 +81,30 @@ async function save(result,args,meta){
       created.push(f)
       try{fs.writeFileSync(fd,content)}finally{fs.closeSync(fd)}
     }
-  }catch(e){for(const f of created) fs.rmSync(f,{force:true}); throw e}
+  }catch(e){
+    for(const f of created) try{fs.unlinkSync(f)}catch{}
+    throw e
+  }
   return {...response,id,files,desktop:args.open?await openDesktop(files.gp):undefined}
 }
 
-export async function run(name,a){
-  for(const d of [output,inbox]) fs.mkdirSync(d,{recursive:true})
-  if(name==='gp_status') return {version:pkg.version,audition:{maxTakes:4,maxClipMs:10000,cache:'reuse',nativeBatch:true},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
-    python:spawnSync(python,['-I','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}
+export async function run(name,a,proof){
+  if(!a.dryRun) for(const d of [output,inbox]) safeDir(d,true)
+  else for(const d of [output,inbox]) if(fs.existsSync(d)) safeDir(d)
+  if(!a.dryRun&&a.cache!=='only'&&['gp_render','gp_variation_test','gp_audition','gp_patch','gp_build','gp_transcribe','gp_revise'].includes(name))
+    sweep(output)
+  if(name==='gp_recover'){
+    const job=inspectJob(base,a.jobId,a.action==='collect_diagnostics')
+    if(a.action==='inspect'||a.action==='collect_diagnostics'||a.dryRun) return {job,authorizedSession:!!proof,dryRun:!!a.dryRun}
+    if(!proof) throw Error('Only an active, verifiable session of this server may be recovered')
+    return recoverScore(a,io,proof)
+  }
+  if(name==='gp_status'){
+    const jobs=listJobs(base)
+    return {version:pkg.version,workspace,dataRoot:base,workspaceOrigin:origin,
+    cleanup:policy,jobs,desktop:{...desktopProbe(findExecutable(),jobs),policy:modePolicy()},audition:{maxTakes:4,maxRanges:8,maxPairs:16,maxClipMs:10000,cache:'reuse',nativeBatch:true},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
+    python:spawnSync(python,['-I','-B','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}
+  }
   if(name==='gp_history'){
     const files=fs.readdirSync(output).filter(f=>/^[0-9a-f-]{36}\.json$/.test(f))
       .map(f=>({f,ms:fs.lstatSync(path.join(output,f)).mtimeMs})).sort((a,b)=>b.ms-a.ms)
@@ -89,20 +116,22 @@ export async function run(name,a){
     })
     return {total:files.length,recent}
   }
-  if(name==='gp_audio_cues') return analyzeWav(read(inbox,a.file,128*1024**2),a)
+  if(name==='gp_audio_cues') return analyzeFile(confined(inbox,a.file),a,false,{digest:false})
   if(name==='gp_transcribe'){
-    const {doc,qa}=quantize(a.input)
+    const {doc,qa,positions}=quantize(a.input)
     const r=compile(doc)
     // Rebuild timing from the exported GP, including the tempo at each bar change.
-    const grid=a.input.grid??16,units=3840/grid
+    const grid=positions?quarter*4:a.input.grid??16,units=3840/grid
     const tempoMap=r.score.masterBars.slice(1).flatMap((bar,i)=>bar.tempoAutomations.map(t=>({bar:i+2,bpm:t.value})))
     const {snap}=gridClock({bpm:r.score.tempo,tempoMap,meter:doc.meter,grid,originMs:a.input.originMs??0})
     for(const [i,t] of r.score.tracks.entries()){
       const found=[]
+      let written=0
       for(const b of t.staves[0].bars) for(const d of b.voices[0].beats){
+        const start=positions?Math.round(written/units):(b.masterBar.start+d.playbackStart)/units
+        written+=writtenTicks(d)
+        const end=positions?Math.round(written/units):start+d.playbackDuration/units
         if(!d.notes.length) continue
-        const start=(b.masterBar.start+d.playbackStart)/units
-        const end=start+d.playbackDuration/units
         const pitches=d.notes.map(n=>n.realValue).sort((x,y)=>x-y)
         if(d.notes.every(n=>n.isTieDestination)){
           const prev=found.at(-1)
@@ -113,7 +142,8 @@ export async function run(name,a){
           found.push({start,end,pitches,brush:d.brushType?{direction,ticks:d.brushDuration}:undefined})
         }
       }
-      const expected=a.input.tracks[i].events.map(e=>({start:snap(e.startMs).unit,end:snap(e.endMs).unit,
+      const expected=a.input.tracks[i].events.map((e,index)=>({start:positions?positions[i][index][0]:snap(e.startMs).unit,
+        end:positions?positions[i][index][1]:snap(e.endMs).unit,
         pitches:[...e.pitches].sort((x,y)=>x-y),brush:e.brush}))
       if(!isDeepStrictEqual(found,expected)) throw Error('Transcription mismatch after GP export on track '+(i+1))
     }
@@ -143,19 +173,25 @@ export async function run(name,a){
     return save(compile(doc),a,{parent:a.id,edited:[...seen]})
   }
   if(name==='gp_listen'){
-    const bytes=wavInput(a,io)
-    return {file:a.file,sha256:hash(bytes),clipBits:16,...analyzeWav(bytes,a,true)}
+    return {file:a.file,clipBits:16,...analyzeFile(wavPath(a,io),a,true)}
   }
+  if(name==='gp_audio_compare') return compareFiles(a,io,a.ref?source(a.ref).score:null)
   if(name==='gp_ab_compare') return compareAudio(a,io)
   if(name==='gp_audition') return audition(a,io)
   const src=source(a.ref)
+  if(name==='gp_audit'||name==='gp_playability') return review(src,a,io,name==='gp_playability')
   if(name==='gp_render') return renderScore(src,a,io)
+  if(name==='gp_patch'){
+    const {score,bytes,changes}=patchScore(src,a,io)
+    return {...await save({score,bytes},a,{parent:a.ref,originalSha256:changes.originalSha256,patch:a.edits}),...changes}
+  }
+  if(name==='gp_variation_test') return variants(src,a,io)
   if(name==='gp_mix'){
     if(!src.path.toLowerCase().endsWith('.gp')) throw Error('Mix requires .gp')
     const readMix=bytes=>JSON.parse(gpif(bytes,{readMix:true}).toString())
     if(!a.edits.length) return {mix:readMix(src.bytes),sha256:hash(src.bytes)}
     const bytes=gpif(src.bytes,{mix:a.edits})
-    const score=load(bytes)
+    const score=loadGp(bytes)
     // alphaTab truncates strip values and omits native effects. Verify the GPIF directly.
     const mix=readMix(bytes)
     for(const {track,pan,volume,effects=[]} of a.edits){
@@ -176,7 +212,7 @@ export async function run(name,a){
   if(name==='gp_open') return {file:src.path,desktop:await openDesktop(src.path)}
   if(name==='gp_inspect'){
     const out={...summary(src.score),sha256:hash(src.bytes)}
-    if(a.count) out.detail=detail(src.score,a.start,a.count,a.track)
+    if(a.count) out.detail=detail(src.score,a.start,a.count,a.track,true)
     if(a.timing){
       const ms=timeline(src.score)
       out.durationMs=Math.round(ms.at(-1))
@@ -187,19 +223,21 @@ export async function run(name,a){
         const perTick=(end-start)/src.score.masterBars[row.bar-1].calculateDuration()
         for(const {beats} of row.voices) for(const beat of beats){
           beat.startMs=Math.round(start+beat.tick*perTick)
+          if(beat.brush) beat.brushDurationMs=Number((beat.brush.ticks*perTick).toFixed(2))
+          if(beat.tremolo) beat.tremolo.intervalMs=Number((beat.tremolo.intervalTicks*perTick).toFixed(2))
           beat.endMs=Math.round(start+(beat.tick+beat.ticks)*perTick)
         }
       }
     }
-    if(JSON.stringify(out).length>48000) throw Error('Select fewer bars or one track')
+    if(JSON.stringify(out).length>160000) throw Error('Select fewer bars or one track')
     return out
   }
   if(name==='gp_compare'){
-    const other=source(a.other).score
-    const rows=s=>detail(s,1,s.masterBars.length,a.track)
+    const next=source(a.other),other=next.score
+    const rows=s=>detail(s,1,s.masterBars.length,a.track,true)
     const left=rows(src.score),right=rows(other),changed=[]
     for(let i=0;i<Math.max(left.length,right.length);i++) if(!isDeepStrictEqual(left[i],right[i])) changed.push(i+1)
-    return {before:summary(src.score),after:summary(other),changedBars:changed.slice(0,512),changedCount:changed.length}
+    return {before:summary(src.score),after:summary(other),changedBars:changed.slice(0,512),changedCount:changed.length,unchanged:compareArchive(src,next,io),...differences(left,right)}
   }
   if(name==='gp_tags'){
     if(!src.path.toLowerCase().endsWith('.gp')) throw Error('Tags require .gp')
@@ -209,7 +247,7 @@ export async function run(name,a){
     if(a.header && Object.keys(a.header).length) changes.header=a.header
     if(!Object.keys(changes).length) throw Error('No fields to change')
     const bytes=gpif(src.bytes,changes)
-    const score=load(bytes)
+    const score=loadGp(bytes)
     const tags=readTags(bytes)
     for(const [k,v] of Object.entries(a.fields??{}))
       if(tags.fields[k]!==v) throw Error(k+' did not survive round trip')

@@ -83,3 +83,40 @@ test('GP8 desktop guards refuse busy, edited, redirected and closed sessions',t=
   assert.match(lines[4],/^exit 3 0 GP8 score changed/)
   assert.equal(lines[5],'ok 4 1 Saved 50')
 })
+
+// Exercise the actual bounded selector loop, even on headless CI. The fake
+// UIA provider can expose a list late or claim success while staying on MP3.
+test('format controller reads back WAV and retries stale choices',t=>{
+  const setup=checks.slice(0,checks.indexOf('class GPWin {'))
+  const code=setup+String.raw`
+function Start-Sleep {}
+function Write-GPState([string]$stage) { $script:job.stage=$stage }
+function Check-GPInput {}
+function Read-GPFormat { return $script:format }
+function Expand-GPFormat { $script:expands++ }
+function Get-GPWavOption {
+  $script:lookups++
+  if($script:lookups -gt 8){ return 'entry' }
+}
+function Wait-GPFormat { return ($script:format -ceq 'WAV') }
+function Set-GPWavOption($element,[int]$attempt) {
+  $script:clicks++
+  if($case -eq 'second' -and $attempt -eq 2){ $script:format='WAV' }
+}
+foreach($case in 'ready','second','never'){
+  $script:job=[ordered]@{attempts=0}
+  $script:clicks=$script:expands=$script:lookups=0
+  $script:format=if($case -eq 'ready'){'WAV'}else{'MP3'}
+  try{Select-GPWav}catch{if($case -ne 'never'){throw}}
+  "$case $script:format $script:clicks $($script:job.attempts) $($script:job.code)"
+}
+`
+  const run=spawnSync(process.env.GP8_PWSH||(process.platform==='win32'?'powershell.exe':'pwsh'),
+    ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(code,'utf16le').toString('base64')],
+    {encoding:'utf8',cwd:path.join(import.meta.dirname,'..'),windowsHide:true,timeout:25000})
+  if(run.error?.code==='ENOENT'&&process.platform!=='win32') return t.skip('PowerShell not installed')
+  assert.ifError(run.error)
+  assert.equal(run.status,0,run.stderr)
+  const rows=run.stdout.trim().split(/\r?\n/).map(x=>x.trim())
+  assert.deepEqual(rows,['ready WAV 0 0','second WAV 2 2','never MP3 3 3 GP8_FORMAT_SELECTION_FAILED'])
+})

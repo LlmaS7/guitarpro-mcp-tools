@@ -12,7 +12,7 @@ test('stdio acceptance',async t=>{
   t.after(async()=>{await Promise.all([a.c.close(),b.c.close()]);fs.rmSync(home,{recursive:true,force:true})})
   await t.test('all tool schemas have uniform array items',async()=>{
     const {tools}=await a.c.listTools()
-    assert.equal(tools.length,15)
+    assert.equal(tools.length,25)
     for(const tool of tools) assert.doesNotMatch(JSON.stringify(tool.inputSchema),/"items":\[/)
   })
   await t.test('invalid meter is rejected by both entry points',async()=>{

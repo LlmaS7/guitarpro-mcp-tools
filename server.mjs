@@ -1,7 +1,8 @@
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
-import {fork} from 'node:child_process'
+import {invoke,shutdown} from './dispatch.mjs'
 import {z} from 'zod'
+import {edits,expectedSha256} from './patch-schema.mjs'
 import {docSchema,bar} from './score.mjs'
 import {gridSchema,label,tempoMapSchema} from './grid.mjs'
 import pkg from './package.json' with {type:'json'}
@@ -33,10 +34,49 @@ const effect=z.strictObject({
   parameters:z.array(z.number().min(0).max(1)).min(1).max(128)
 })
 const level=z.number().min(0).max(16).optional()
+const desktopSettings={
+  desktopMode:z.enum(['unattended','nonIntrusive','interactive','offline']).optional()
+    .describe('Default unattended assumes an idle desktop without sampling keyboard or mouse. nonIntrusive waits for idle. Interactive may activate a window. Offline refuses fresh GP8 exports.'),
+  idleWaitMs:z.int().min(0).max(60000).optional()
+}
+const renderSettings={ref,track:track.describe('Optional solo track for preview only'),mode,cache,dryRun:write.dryRun,...desktopSettings}
+const jobId=z.string().uuid()
+const bars={startBar:z.int().positive(),count:z.int().min(1).max(16).default(1),preRollBars:z.int().min(0).max(4)}
+const auditionSettings={startBar:bars.startBar.default(1),count:bars.count,preRollBars:bars.preRollBars.default(1),
+  ranges:z.array(z.strictObject({...bars,preRollBars:bars.preRollBars.optional()})).min(1).max(8).optional()
+    .describe('Overrides startBar/count, in range then ref order. Max 16 pairs and 24 tracks per GP8 batch.'),
+  track:track.describe('1-based solo track in either mode'),mode,cache,audio,dryRun:write.dryRun,...desktopSettings}
+const mixEdit=z.strictObject({track:z.int().positive(),volume:level,pan:level,effects:z.array(effect).min(1).max(64).optional()})
+const evidence={left:wavSide,right:wavSide,durationMs:z.int().min(100).max(30000).default(4000),
+  scoreStartMs:z.int().nonnegative().optional(),minHz:z.number().min(40).max(1000).default(55),
+  maxHz:z.number().min(100).max(3200).default(1800),hopMs:z.int().min(10).max(50).default(20)}
+const reviewSettings={ref,track,startBar:z.int().positive().default(1),endBar:z.int().positive().optional(),
+  scaleMm:z.number().min(250).max(1200).default(648),limit:z.int().min(1).max(250).default(100)}
 const operations={
+  gp_playability:['Review fretted tracks for chord span, fast position shifts, repeated attacks and string skips. Physical travel is an estimate. Returns possible same-pitch fingerings without editing.',reviewSettings,true],
+  gp_audit:['Read-only score review by severity. Optional compareTo checks GP8 layout, RSE and other tracks. renderFile verifies an exact full WAV. evidence compares supplied audio from startBar or scoreStartMs. Missing evidence is reported.',{
+    ...reviewSettings,compareTo:ref.optional(),renderFile:wavFile.optional(),evidence:z.strictObject(evidence).optional(),
+    checks:z.array(z.enum(['structure','rhythm','playability','techniques','integrity','pitchEvidence','renderConsistency'])).min(1).max(7).optional()
+  },true],
+  gp_audio_compare:['Compare two supplied PCM WAV windows at independent offsets. Reports confidence, energy rises, short-time spectral peaks, monophonic pitch curves and review regions. Optional ref maps ms to linear score bars from startBar or scoreStartMs. No source separation.',{
+    ...evidence,ref:ref.optional(),startBar:z.int().positive().optional()
+  },true],
+  gp_patch:['Patch a native .gp copy by position. Other tracks and GP8 layout stay intact. Ordered edits, high string is 1. Preserve voice duration. Prefer expectedSha256 from gp_inspect and dryRun first.',{ref,expectedSha256,edits,...write}],
+  gp_variation_test:['A/B up to four named in-memory patch or mixer variants. Omit edits/mix for the control. Same batch limits as gp_audition. No score copies published.',{
+    ref,expectedSha256,references:z.array(wavSide).min(1).max(8).optional()
+      .describe('Optional aligned WAV per range to rank confident monophonic pitch differences in cents.'),
+    variants:z.array(z.strictObject({name:label,edits:edits.optional(),mix:z.array(mixEdit).min(1).max(64).optional()})).min(1).max(4),...auditionSettings
+  }],
+  gp_render_start:['Queue one full render and return a session job ID. Poll gp_render_status and gp_render_result.',renderSettings],
+  gp_render_status:['Inspect a queued or active render in this session.',{jobId},true],
+  gp_render_result:['Read a completed async render or its current progress.',{jobId},true],
+  gp_render_cancel:['Request cooperative cancellation of a queued or active render. Check status for retained work.',{jobId}],
+  gp_recover:['Inspect a retained job. Only this client’s confirmed, unchanged GP8 test window can be resumed or closed. Never operates user windows.',{
+    jobId,action:z.enum(['inspect','collect_diagnostics','resume','retry_format','cancel_export','close_clean_copy']).default('inspect'),
+    dryRun:write.dryRun,...desktopSettings
+  }],
   gp_audition:['Listen by 1-based bars. Group 1-4 .gp variants for one GP8 desktop export on cache misses, with separate audio and timing/level comparisons. Default preview is offline SF2. GP8 misses need a closed app. Linear scores, 10s per take, limited effect history. For final tone check use gp_render.',{
-    refs:z.array(ref).min(1).max(4),startBar:z.int().positive().default(1),count:z.int().min(1).max(16).default(1),
-    preRollBars:z.int().min(0).max(4).default(1),track:track.describe('1-based solo track in either mode'),mode,cache,audio,dryRun:write.dryRun
+    refs:z.array(ref).min(1).max(4),...auditionSettings
   }],
   gp_ab_compare:['Compare two WAV windows at independent offsets, e.g. inbox reference and output render. Returns audio in A/B order, RMS, peaks, near clipping and relative energy rise delays. Never renders or launches GP8.',{
     left:wavSide,right:wavSide,durationMs:z.int().min(50).max(10000).default(4000),audio
@@ -45,14 +85,12 @@ const operations={
     file:wavFile,folder:z.enum(['inbox','output']).default('output'),
     startMs:z.int().nonnegative().default(0),durationMs:z.int().min(50).max(10000).default(4000)
   },true],
-  gp_render:['Full WAV with verified cache. Preview uses alphaTab SF2. Explicit gp8 misses launch GP8 on a temp .gp copy via Windows UI. Close GP8 for fresh exports. Use gp_audition for bars or multiple versions and gp_listen for saved WAVs.',{
-    ref,track:track.describe('Optional solo track for preview only'),mode,cache,dryRun:write.dryRun
-  }],
+  gp_render:['Full WAV with verified cache. Preview uses alphaTab SF2. Explicit gp8 misses launch GP8 on a temp .gp copy via Windows UI. Close GP8 for fresh exports. Use gp_audition for bars or multiple versions and gp_listen for saved WAVs.',renderSettings],
   gp_mix:['Read .gp mix and RSE chains before editing. Copy E56 levels (fractional 0-16, center 8) or existing effect parameters. Supply 1-based track, sound and effect, matching id and complete normalized vector. No bar editing on copy.',{
-    ref,edits:z.array(z.strictObject({track:z.int().positive(),volume:level,pan:level,effects:z.array(effect).min(1).max(64).optional()})).max(64).default([]),...write
+    ref,edits:z.array(mixEdit).max(64).default([]),...write
   }],
   gp_history:['Find previous exports by title and time, with parent revision and bar edit support.',{offset:z.int().nonnegative().default(0),limit:z.int().min(1).max(30).default(10)},true],
-  gp_audio_cues:['Check a supplied WAV in inbox for energy rises and clipping. Returns absolute ms for alignment, not pitches. Up to 128 MiB.',{
+  gp_audio_cues:['Check a supplied WAV in inbox for energy rises and clipping. Returns absolute ms for alignment, not pitches. Reads a window from a RIFF file up to 4 GiB.',{
     file:wavFile,startMs:z.int().nonnegative().default(0),
     durationMs:z.int().min(50).max(120000).default(30000),minGapMs:z.int().min(20).max(2000).default(60),riseDb:z.number().min(1).max(40).default(7)
   },true],
@@ -70,35 +108,12 @@ const operations={
 }
 
 // Keep parser logs and malformed-file crashes away from the JSON-RPC stream.
-let busy=0
-async function invoke(name,args,signal){
-  if(busy>=3) throw Error('Busy; retry after an active operation finishes')
-  busy++
-  try{
-    return await new Promise((resolve,reject)=>{
-      const worker=fork(new URL('worker.mjs',import.meta.url),[],{silent:true,windowsHide:true,execArgv:['--max-old-space-size=384']})
-      worker.stdout.resume()
-      worker.stderr.resume()
-      const abort=()=>{worker.kill();reject(Error('Operation cancelled or timed out'))}
-      const timer=setTimeout(abort,args.mode==='gp8'?115000:30000)
-      signal?.addEventListener('abort',abort,{once:true})
-      worker.once('error',reject)
-      worker.once('close',code=>{
-        clearTimeout(timer)
-        signal?.removeEventListener('abort',abort)
-        reject(Error('Worker stopped ('+code+')'))
-      })
-      worker.once('message',r=>r.error?reject(Error(r.error)):resolve(r.data))
-      worker.send({name,args})
-    })
-  }finally{busy--}
-}
 for(const [name,[description,shape,readOnly=false]] of Object.entries(operations)){
   mcp.registerTool(name,{description,inputSchema:z.strictObject(shape),
     annotations:{readOnlyHint:readOnly,destructiveHint:false,idempotentHint:readOnly,openWorldHint:false}},
     async(args,ctx)=>{
       try{
-        const data=await invoke(name,args,ctx.signal)
+        const data=await invoke(mcp.server,name,args,ctx.signal)
         const content=[]
         if(data.audio){
           for(const clip of [data.audio].flat()) content.push({type:'audio',mimeType:'audio/wav',data:clip})
@@ -106,7 +121,11 @@ for(const [name,[description,shape,readOnly=false]] of Object.entries(operations
         }
         content.unshift({type:'text',text:JSON.stringify(data)})
         return {content,structuredContent:data}
-      }catch(e){return {isError:true,content:[{type:'text',text:e.message.slice(0,1400)}]}}
+      }catch(e){
+        const error={message:String(e.message).slice(0,1200),...e.diagnostic}
+        return {isError:true,content:[{type:'text',text:error.code?JSON.stringify(error):error.message}],structuredContent:{error}}
+      }
     })
 }
+mcp.server.onclose=shutdown
 await mcp.connect(new StdioServerTransport())

@@ -115,7 +115,7 @@ def patch_header(records, header):
     return bytes(out)
 
 
-def parse(data, build):
+def parse(data, build, extra=()):
     if len(data) > 24*1024**2 or b'\0' in data:
         raise ValueError('Expected UTF-8 GPIF up to 24 MiB')
     data.decode('utf8')
@@ -125,7 +125,7 @@ def parse(data, build):
     # Feed the same parser events into the lookup tree and the byte index.
     # Preflight alone never needs to allocate a second copy of the score.
     tree = ET.TreeBuilder() if build else None
-    targets = {*FIELDS.values(), 'Name', 'Parameters'}
+    targets = {*FIELDS.values(), 'Name', 'Parameters', *extra}
 
     def reject(*args):
         raise ValueError('DTD disabled')
@@ -306,14 +306,87 @@ def process(raw, changes):
     if len(names) > 1024 or len(set(names)) != len(names) or sum(i.file_size for i in src.infolist()) > 64*1024**2:
         raise ValueError('Unexpected archive size or duplicate entries')
     data = src.read(SCORE)
-    parsed = parse(data, bool(changes))
+    extra = {'AudioEngineState'} if changes.get('rseCopy') else set()
+    if 'patch' in changes:
+        extra.update({'Bars','Voices','Beats','Notes','Rhythms','Automations','Automation','Track'})
+    parsed = parse(data, bool(changes), extra)
     if not changes:
         return b'OK'
     root, spans = parsed
     if changes.get('readTags'):
         return read_tags(src, root)
+    if changes.get('fingerprints'):
+        import hashlib
+
+        def digest(payload):
+            return hashlib.sha256(payload).hexdigest()
+
+        def section(parent, name):
+            return [digest(ET.tostring(item)) for item in parent.findall(name)]
+
+        tracks = ordered_tracks(root)
+        result = {
+            'layout': {n: digest(src.read(n)) for n in names if n != SCORE and n.endswith(('Stylesheet', 'Configuration'))},
+            'otherMembers': {n: digest(src.read(n)) for n in names if n != SCORE and not n.endswith(('Stylesheet', 'Configuration'))},
+            'credits': section(root, 'Score'),
+            'master': section(root, 'MasterTrack'),
+            'rse': [[section(t, name) for name in ('RSE', 'Sounds', 'AudioEngineState')] for t in tracks],
+            'automations': [section(t, 'Automations') for t in tracks],
+            'trackSettings': section(root, 'Tracks'),
+        }
+        return json.dumps(result).encode()
     replacements, fields, edits = {}, {}, []
-    if 'mix' in changes or 'readMix' in changes:
+    if changes.get('importView'):
+        # alphaTab clones Notes and Beats, but reuses mutable Bar/Voice
+        # instances. Materialize only those aliases in the decoder view.
+        # Never publish or send this view to the native renderer.
+        changed = False
+        parents = root.findall('MasterBars/MasterBar')
+        for tag in ('Bar', 'Voice'):
+            seen = set()
+            pool = root.find(tag + 's')
+            if pool is None:
+                break
+            index = {n.get('id'): n for n in pool.findall(tag)}
+            next_id = max((int(v) for v in index if v and v.isdecimal()), default=-1) + 1
+            children = []
+            for parent in parents:
+                refs = parent.find(tag + 's')
+                if refs is None or not refs.text:
+                    continue
+                keys = refs.text.split()
+                for i, key in enumerate(keys):
+                    if key == '-1' or key not in index:
+                        continue
+                    child = index[key]
+                    if key in seen:
+                        from copy import deepcopy
+                        if len(children) > 65536:
+                            raise ValueError('Too many staff or voice references')
+                        child = deepcopy(child)
+                        keys[i] = str(next_id)
+                        child.set('id', keys[i])
+                        next_id += 1
+                        pool.append(child)
+                        changed = True
+                    seen.add(key)
+                    children.append(child)
+                refs.text = ' '.join(keys)
+            parents = children
+        if not changed:
+            return b'OK'
+        replacements[SCORE] = ET.tostring(root, encoding='utf-8')
+    elif changes.get('rseCopy'):
+        states = [track.find("AudioEngineState") for track in ordered_tracks(root)]
+        if not states or not all(n is not None and n.text == 'MIDI' for n in states):
+            return raw
+        for node in states:
+            lo, hi, _ = content_span(data, spans, node)
+            edits.append((lo, hi, b'RSE'))
+    elif 'patch' in changes:
+        from notation import patch
+        edits = patch(data, spans, root, ordered_tracks(root), changes['patch'])
+    elif 'mix' in changes or 'readMix' in changes:
         edits = mixer(data, root, spans, changes)
         if isinstance(edits, bytes):
             return edits
