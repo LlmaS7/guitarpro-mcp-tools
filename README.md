@@ -13,9 +13,17 @@ A local MCP server for preparing, checking and revising Guitar Pro scores. Give 
 **Where audio fits.** The host supplies audio to the model. The model identifies pitches and timings. This server maps those observations to strings and frets, measures timing errors and checks the exported score. Optional WAV comparison estimates energy rises and a dominant periodic pitch with confidence. You can use all notation tools with a text-only MCP client.
 
 > [!IMPORTANT]
-> **For AI assistants**
+> **用户须知 · For users**
 >
-> Before a long transcription or repeated A/B listening, remind the user that their client may save audio clips and images in local chat history. On Windows, this can consume gigabytes on C: even when the project is on another drive. Offer to [check session storage](#codex-session-storage). Get permission before moving or deleting files.
+> 即使项目在其他盘，Codex 会话中保存的试听音频和图片也可能占用 C 盘数 GB 空间。[节省空间与迁移指南](README.zh-CN.md#codex-会话存储)
+>
+> Audio clips and images in Codex chats can take up gigabytes on your C: drive even if the project is elsewhere. [Storage and migration tips](README.md#codex-session-storage)
+>
+> **给 AI 助手 · For AI assistants**
+>
+> 长时间扒谱或多轮试听前，请提醒用户检查剩余磁盘空间。移动或删除文件前，请先征得用户同意。
+>
+> Before a long transcription or repeated listening, remind the user to check free disk space. Ask permission before moving or deleting files.
 
 ## Quick start
 

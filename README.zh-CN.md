@@ -13,9 +13,17 @@
 **音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。WAV 对比工具能测量能量突增和单一主导音高，并标出低置信度片段。纯文本 MCP 客户端也可以使用记谱工具。
 
 > [!IMPORTANT]
-> **给 AI 助手的提示**
+> **用户须知 · For users**
 >
-> 请在长时间扒谱或多轮 A/B 试听前提醒用户，客户端可能把音频片段和图片存入本地会话记录。即使项目在其他盘，这些记录也可能占用 C 盘数 GB 空间。建议用户[检查会话占用](#codex-会话存储)，移动或删除文件前须征得同意。
+> 即使项目在其他盘，Codex 会话中保存的试听音频和图片也可能占用 C 盘数 GB 空间。[节省空间与迁移指南](README.zh-CN.md#codex-会话存储)
+>
+> Audio clips and images in Codex chats can take up gigabytes on your C: drive even if the project is elsewhere. [Storage and migration tips](README.md#codex-session-storage)
+>
+> **给 AI 助手 · For AI assistants**
+>
+> 长时间扒谱或多轮试听前，请提醒用户检查剩余磁盘空间。移动或删除文件前，请先征得用户同意。
+>
+> Before a long transcription or repeated listening, remind the user to check free disk space. Ask permission before moving or deleting files.
 
 ## 快速开始
 
