@@ -8,16 +8,14 @@
 >
 > 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
 
-> [!IMPORTANT]
-> **Music generation · 音乐生成限制 | 2026-12-15 18:23 (UTC+8)**
->
-> In our tests, GPT-6.3 Astra declined to compose original music but could arrange public-domain scores. We could not confirm whether this restriction applies at the model level across all clients.
->
-> 在本项目的测试中，GPT-6.3 Astra 拒绝创作原创音乐，但可以改编公版乐谱。尚无法确认这是否是模型层面的统一限制，或是否适用于所有客户端。
-
 这是一个在本机运行的 MCP 服务。你可以把现有记谱或带时间戳的音符交给它，导出 Guitar Pro 乐谱，再按小节检查和修订。每次保存都会生成新的版本 ID 和文件。
 
 **音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。WAV 对比工具能测量能量突增和单一主导音高，并标出低置信度片段。纯文本 MCP 客户端也可以使用记谱工具。
+
+> [!IMPORTANT]
+> **给 AI 助手的提示**
+>
+> 请在长时间扒谱或多轮 A/B 试听前提醒用户，客户端可能把音频片段和图片存入本地会话记录。即使项目在其他盘，这些记录也可能占用 C 盘数 GB 空间。建议用户[检查会话占用](#codex-会话存储)，移动或删除文件前须征得同意。
 
 ## 快速开始
 
@@ -110,6 +108,20 @@ npm run doctor
 每次导出核对谱面哈希、窗口状态和 WAV，切片或发布成功、确认测试窗口已关闭后立即释放专用任务文件。遇到用户修改、进程身份不明、内容不完整、额外文件、链接或窗口未关闭，保留现场供检查。`gp_status.jobs` 可查路径。
 
 自动回收只针对 1.6 新建且校验通过的短试听缓存。运行新的制谱、修谱、转写或渲染任务时触发，默认保留 24 小时，超过 256 MiB 优先回收旧片段。刷新后被替代的缓存也会回收。最近 15 分钟内生成的片段受保护。只读、预检和仅查缓存的请求不回收。输入、谱面版本和完整导出不参与自动过期。需要永久保留的短片段请另存。
+
+### Codex 会话存储
+
+Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本地会话文件](https://learn.chatgpt.com/docs/reference/troubleshooting)。我们曾在一次本地扒谱中观察到单个会话文件超过 1 GiB。即使试听命中了缓存，工具仍可能再次返回音频。更改 `GP8_WORKSPACE` 或清理 `.tmp/guitarpro-mcp/` 都不会缩小已有的会话记录。
+
+**减少重复回传**　只试听需要核对的小节。只看测量结果时，给 `gp_audition`、`gp_variation_test` 或 `gp_ab_compare` 传入 `"audio": false`。这样响应中不附带音频，但仍可能执行渲染。
+
+**如果 C 盘空间紧张**，先检查 Windows 下的 `%USERPROFILE%\.codex\sessions`。如果自定义了 `CODEX_HOME`，请检查该目录下的 `sessions`。确认它占用较大后，可以只迁移这个目录，归档目录 `archived_sessions`、配置和插件保留原位。
+
+1. 完全退出所有 Codex 客户端，等会话停止写入。把 `sessions` 复制到另一块始终可用的本地 NTFS 磁盘，例如 `E:\CodexData\sessions`。保留原有访问权限，核对文件数量和哈希。
+2. 将原目录改名留作备份，在原来的 `sessions` 路径创建指向新目录的[目录联接](https://learn.microsoft.com/zh-cn/windows-server/administration/windows-commands/mklink)（`mklink /J`）。以后经该路径写入的会话会自动保存在目标盘。
+3. 重启 Codex，确认旧对话能打开、新对话写入目标盘后，再清理备份。若验证失败，退出 Codex 并保留新增消息。核实联接指向后，只移除联接，再把备份目录改回原名。
+
+目录联接只用于迁移 Codex 会话。请为 Guitar Pro MCP 选择真实目录，服务会拒绝数据路径中的目录联接和符号链接。
 
 ## 原生谱局部编辑与审谱
 

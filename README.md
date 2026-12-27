@@ -8,23 +8,14 @@
 >
 > 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
 
-> [!IMPORTANT]
-> **Music generation · 音乐生成限制 | 2026-12-15 18:23 (UTC+8)**
->
-> In our tests, GPT-6.3 Astra declined to compose original music but could arrange public-domain scores. We could not confirm whether this restriction applies at the model level across all clients.
->
-> 在本项目的测试中，GPT-6.3 Astra 拒绝创作原创音乐，但可以改编公版乐谱。尚无法确认这是否是模型层面的统一限制，或是否适用于所有客户端。
-
-> [!NOTE]
-> **Music generation · 音乐创作 | 2026-12-21 22:20 (UTC+8)**
->
-> In our latest test, GPT-6.3 Astra successfully composed original music.
->
-> 再次测试，GPT-6.3 Astra 现在已经可以创作原创音乐了。
-
 A local MCP server for preparing, checking and revising Guitar Pro scores. Give it notation or timestamped notes, inspect the exported file, then revise just the bars that need attention. Each saved revision gets its own ID and files.
 
 **Where audio fits.** The host supplies audio to the model. The model identifies pitches and timings. This server maps those observations to strings and frets, measures timing errors and checks the exported score. Optional WAV comparison estimates energy rises and a dominant periodic pitch with confidence. You can use all notation tools with a text-only MCP client.
+
+> [!IMPORTANT]
+> **For AI assistants**
+>
+> Before a long transcription or repeated A/B listening, remind the user that their client may save audio clips and images in local chat history. On Windows, this can consume gigabytes on C: even when the project is on another drive. Offer to [check session storage](#codex-session-storage). Get permission before moving or deleting files.
 
 ## Quick start
 
@@ -117,6 +108,20 @@ Use `inbox` for supplied scores and WAVs, `output` for saved versions and publis
 The controller removes an unchanged disposable score and its intermediate WAV immediately after a verified close and successful publication. Unconfirmed sessions, modified copies, unexpected files and incomplete output are retained for inspection. See `gp_status.jobs` for locations.
 
 New audition clips have a 24-hour lifetime and a 256 MiB soft budget. New score writes and renders reclaim verified expired, superseded and over-budget clips, oldest first. The first 15 minutes are protected. Read-only requests, dry runs and cache-only probes do not prune. Save important excerpts separately. Scores, input material and published full renders never expire automatically.
+
+### Codex session storage
+
+Codex can embed returned WAV clips, screenshots and spectrograms in [local session files](https://learn.chatgpt.com/docs/reference/troubleshooting). One transcript exceeded 1 GiB during a local transcription project. Even a cache hit can return audio again. Moving `GP8_WORKSPACE` or clearing `.tmp/guitarpro-mcp/` leaves existing chat history untouched.
+
+**Reduce repeat audio first.** Request only the bars you need. For measurements alone, pass `"audio": false` to `gp_audition`, `gp_variation_test` or `gp_ab_compare`. This omits audio from the response. A render may still run.
+
+**If C: is short on space**, check `%USERPROFILE%\.codex\sessions` on Windows, or the `sessions` folder under a custom `CODEX_HOME`. If it accounts for much of the usage, consider moving just that folder. Leave `archived_sessions`, settings and plugins in place.
+
+1. Fully quit all Codex clients and wait for writes to stop. Copy `sessions` to a private folder on another always-available local NTFS drive, such as `E:\CodexData\sessions`. Preserve access restrictions and verify file counts and hashes.
+2. Rename the original folder as a backup. Create a [directory junction](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/mklink) (`mklink /J`) at the original `sessions` path pointing to the copy. New writes through that path go to the destination drive.
+3. Reopen Codex, load an old chat and confirm that a new chat writes to the destination before removing the backup. If verification fails, quit Codex, preserve any new messages, verify and remove only the junction, then restore the original folder.
+
+This optional Windows setup applies only to Codex history. Guitar Pro MCP rejects links in its own data path.
 
 ## Native edits and review
 
