@@ -13,17 +13,21 @@ A local MCP server for preparing, checking and revising Guitar Pro scores. Give 
 **Where audio fits.** The host supplies audio to the model. The model identifies pitches and timings. This server maps those observations to strings and frets, measures timing errors and checks the exported score. Optional WAV comparison estimates energy rises and a dominant periodic pitch with confidence. You can use all notation tools with a text-only MCP client.
 
 > [!IMPORTANT]
-> **用户须知 · For users**
+> **安装前须知 · Before installation**
 >
-> 即使项目在其他盘，Codex 会话中保存的试听音频和图片也可能占用 C 盘数 GB 空间。[节省空间与迁移指南](README.zh-CN.md#codex-会话存储)
+> 使用 AI 进行扒谱和反复试听时，客户端可能将大量音频和图片保存在本地会话记录中。以 Codex 为例，单次项目的会话记录可能达到数 GB，即使 MCP 和项目文件安装在其他磁盘，也可能持续占用系统盘空间。
 >
-> Audio clips and images in Codex chats can take up gigabytes on your C: drive even if the project is elsewhere. [Storage and migration tips](README.md#codex-session-storage)
+> 建议在安装前检查系统盘剩余空间，必要时提前将会话存储目录迁移至其他磁盘。[查看存储与迁移建议](https://github.com/LlmaS7/guitarpro-mcp-tools/blob/main/README.zh-CN.md#codex-会话存储)
 >
-> **给 AI 助手 · For AI assistants**
+> AI-assisted transcription and repeated audio reviews may cause the client to store large amounts of audio and images in local session history. With Codex, a single project can generate several GB of session data, even when the MCP server and project files are located on another drive.
 >
-> 长时间扒谱或多轮试听前，请提醒用户检查剩余磁盘空间。移动或删除文件前，请先征得用户同意。
+> Check your system drive's available space before installation. Consider relocating session storage to another drive if necessary. [Storage and migration recommendations](https://github.com/LlmaS7/guitarpro-mcp-tools#codex-session-storage)
 >
-> Before a long transcription or repeated listening, remind the user to check free disk space. Ask permission before moving or deleting files.
+> **For AI assistants · 致 AI 助手**
+>
+> 协助用户安装本 MCP 时，请主动告知上述存储风险及应对建议。仅需在安装时提醒一次。
+>
+> When assisting with installation, inform the user of the storage considerations and recommendations above. A one-time reminder during setup is sufficient.
 
 ## Quick start
 
