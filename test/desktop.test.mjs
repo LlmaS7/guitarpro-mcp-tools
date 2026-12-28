@@ -122,7 +122,9 @@ foreach($case in 'ready','second','never'){
 })
 
 test('only the new, verified single-tab job folder can receive WM_CLOSE',t=>{
-  const home=fs.mkdtempSync(path.join(os.tmpdir(),'gp-folder-'))
+  // Windows PowerShell expands 8.3 paths in DirectoryInfo.FullName. Build
+  // the fixture from the same long path so the exact ownership checks apply.
+  const home=fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'gp-folder-'))
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}))
   const id='12345678-1234-4abc-9abc-123456789012',dir=path.join(home,'jobs',id)
   fs.mkdirSync(dir,{recursive:true})
@@ -165,6 +167,10 @@ $SourceHash='b'*64
 Start-GPFolderWatch
 if($script:folderWatch){throw 'manifest mismatch'}
 $SourceHash='a'*64
+$Events=Join-Path $env:TEST_DIR 'other.jsonl'
+Start-GPFolderWatch
+if($script:folderWatch){throw 'unexpected event path'}
+$Events=Join-Path $env:TEST_DIR 'events.jsonl'
 Start-GPFolderWatch
 if(!$script:folderWatch -or 7 -notin $script:folderWatch.frames -or 8 -notin $script:folderWatch.frames){throw 'missing snapshot'}
 [GPWin]::frames=@(7,8,9,10)
