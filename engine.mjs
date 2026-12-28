@@ -1,5 +1,5 @@
 import {sweep,policy} from './cleanup.mjs'
-import {compareFiles} from './audio-compare.mjs'
+import {compareFiles,reviewWindow} from './audio-compare.mjs'
 import {writeVoice} from './voice-write.mjs'
 import {editStructure} from './structure.mjs'
 import {instruments} from './instruments.mjs'
@@ -27,12 +27,13 @@ import {model} from '@coderline/alphatab'
 import {render} from './svg.mjs'
 import {findExecutable,openDesktop,desktopProbe} from './desktop.mjs'
 import {storage,safeDir,confined} from './workspace.mjs'
+import {storageUsage} from './storage-usage.mjs'
 import {listJobs,inspectJob,modePolicy} from './jobs.mjs'
 
 const python=process.env.GP8_PYTHON||(process.platform==='win32'?'python':'python3')
 const {base,workspace,origin}=storage()
 const inbox=path.join(base,'inbox'), output=path.join(base,'output')
-const io={base,inbox,output,read,source,python,gpif,loadGp}
+const io={base,inbox,output,read,source,python,gpif,loadGp,reviewWindow}
 const limit=16*1024**2
 function read(root,name,max=limit){
   const f=confined(root,name)
@@ -117,7 +118,7 @@ export async function run(name,a,proof){
   }
   if(name==='gp_status'){
     const jobs=listJobs(base)
-    return {version:pkg.version,workspace,dataRoot:base,workspaceOrigin:origin,
+    return {version:pkg.version,workspace,dataRoot:base,workspaceOrigin:origin,storage:storageUsage(base),
     cleanup:policy,jobs,desktop:{...desktopProbe(findExecutable(),jobs),policy:modePolicy(),closeExportFolder:process.env.GP8_CLOSE_EXPORT_FOLDER!=='0'},
     audition:{maxTakes:4,maxRanges:8,maxPairs:16,maxClipMs:10000,cache:'reuse',nativeBatch:true,timeBasis:'score'},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
     python:spawnSync(python,['-I','-B','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import {createHash} from 'node:crypto'
+import {bandlimited} from './resample.mjs'
 
 function parseHeader(read,size){
   if(size<12) throw Error('Truncated WAV header')
@@ -77,7 +78,10 @@ function analyze(read,size,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7}={},
   const end=Math.min(frames,first+Math.ceil(durationMs*hz/1000))
   const hop=Math.round(.01*hz),levels=[]
   const out=includeAudio?pcmHeader((end-first)*channels*2,hz,channels,pcmLimit):null
-  const reduce=Math.max(1,Math.round(hz/12000))
+  // The compact review needs a filtered pitch signal. Collect source samples
+  // before downsampling. Keep existing comparison and ranking inputs stable.
+  const review=signal==='review'
+  const reduce=review?1:Math.max(1,Math.round(hz/12000))
   if(signal&&end-first>hz*31) throw Error('Maximum pitch window is 30 seconds')
   const mono=signal?new Float32Array(Math.ceil((end-first)/reduce)):null
   let peak=0,clipped=0,power=0,j=44,gate=-65
@@ -106,7 +110,9 @@ function analyze(read,size,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7}={},
     if(levels[i]>gate&&db>=riseDb&&ms-(events.at(-1)?.ms??-Infinity)>=minGapMs)
       events.push({ms,riseDb:Math.round(db)})
   }
-  return {...(out?{audio:out.toString('base64')}:{}),...(mono?{mono,rate:hz/reduce}:{}),
+  const rate=review?Math.min(12000,hz):hz/reduce
+  const pitch=review?bandlimited(mono,hz,rate):mono
+  return {...(out?{audio:out.toString('base64')}:{}),...(pitch?{mono:pitch,rate}:{}),
     sampleRate:hz,channels,bits,totalMs:Math.round(frames*1000/hz),startMs,endMs:Math.round(end*1000/hz),
     rmsDbFS:power?Number((10*Math.log10(power/((end-first)*channels))).toFixed(2)):null,
     peakDbFS:peak?Number((20*Math.log10(peak)).toFixed(2)):null,nearClipSamples:clipped,

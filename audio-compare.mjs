@@ -123,6 +123,33 @@ export function observations(input,{minHz=55,maxHz=1800,hopMs=20}={}){
   return {summary,frames}
 }
 
+// Compact evidence for deciding *where* to listen. Work from the measured
+// source window, before speed, channel selection or any transport conversion.
+// Do not return the analysis signal or a dense pitch curve to the host.
+export function reviewWindow(input){
+  const {mono,rate,...measurement}=input
+  const {summary,frames}=observations(input)
+  const {confidence,estimatedHz,voicedFraction,peakFrequenciesHz}=summary
+  const duration=input.endMs-input.startMs
+  const review=[]
+  let active
+  for(const f of frames){
+    if(f.db<=-60||f.confidence>=.8){active=undefined;continue}
+    if(!active){
+      active={startMs:Math.max(0,f.ms-40),endMs:f.ms}
+      review.push(active)
+    }
+    active.endMs=Math.min(duration,f.ms+40)
+  }
+  const weak=input.rmsDbFS!==null&&input.rmsDbFS>-60&&frames.every(f=>f.db<input.rmsDbFS-12)
+  if(weak) return {...measurement,sourceEvidence:{confidence:0,estimatedHz:null,voicedFraction:0,
+    peakFrequenciesHz:[],reviewMs:[{startMs:0,endMs:duration}],totalReviewWindows:1,
+    caution:'Weak mono signal in the pitch band. Check original audio and individual channels.'}}
+  return {...measurement,sourceEvidence:{confidence,estimatedHz,voicedFraction,peakFrequenciesHz,
+    reviewMs:review.slice(0,6),totalReviewWindows:review.length,
+    caution:'One dominant pitch only. Review times are relative to the unprocessed window. Verify uncertain or layered parts in original.'}}
+}
+
 function align(left,right){
   const used=new Set(),lags=[],unmatched=[]
   for(const t of left){

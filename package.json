@@ -1,6 +1,6 @@
 {
   "name": "guitarpro-mcp-tools",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -11,6 +11,7 @@
     "setup": "node setup.mjs",
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
+    "bench:audio": "node test/audio-bench.mjs",
     "doctor": "node test/client.mjs",
     "test:gp8": "node test/native.mjs",
     "config": "node config.mjs",

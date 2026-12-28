@@ -72,8 +72,10 @@ function response(clips,includeAudio,width=clips.length){
 }
 
 export function compareAudio(a,io){
+  const signal=a.audioProfile==='analysis'?'review':false
   const clips=[a.left,a.right].map(item=>{
-    return {...item,...analyzeFile(wavPath(item,io),{startMs:item.startMs,durationMs:a.durationMs},a.audio)}
+    const measured=analyzeFile(wavPath(item,io),{startMs:item.startMs,durationMs:a.durationMs},a.audio,{signal})
+    return {...item,...(signal?io.reviewWindow(measured):measured)}
   })
   return response(clips,a.audio)
 }
@@ -207,11 +209,13 @@ export function audition(a,io){
     // of the original score could remove another version's shared clip.
     if(row.key) r.remember(row.group,{from,to,start,end,key:row.key})
   }
+  const signal=a.audioProfile==='analysis'?'review':false
   const clips=rows.map(row=>{
     const {bytes,info,offset,origin}=row.result||pending.get(row.key).result
+    const measured=analyzeWav(bytes,{startMs:offset,durationMs:row.durationMs},a.audio,signal)
     return {...windowInfo(row),scoreSha256:row.scoreSha256,cacheHit:info.cacheHit,
       origin,file:path.basename(info.file),batched:!!info.batched,
-      ...analyzeWav(bytes,{startMs:offset,durationMs:row.durationMs},a.audio)}
+      ...(signal?io.reviewWindow(measured):measured)}
   })
   return {...meta,nativeExports:batch?1:0,...details,...response(clips,a.audio,a.refs.length),
     scope:'Quick review. Excerpts have limited effect history; use gp_render on the final full score for sign-off.'}

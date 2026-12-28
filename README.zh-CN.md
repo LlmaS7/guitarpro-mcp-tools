@@ -10,7 +10,7 @@
 
 这是一个在本机运行的 MCP 服务，可用来制作、检查和修订 Guitar Pro 乐谱。每次保存都会生成独立的版本 ID 和文件。
 
-[快速开始](#快速开始) · [从 1.6 升级](#200-更新) · [工具一览](#工具一览) · [工作目录和清理](#20-工作目录和清理)
+[快速开始](#快速开始) · [升级到 2.1](#210-更新) · [工具一览](#工具一览) · [工作目录和清理](#20-工作目录和清理)
 
 > [!IMPORTANT]
 > **安装前须知 · Before installation**
@@ -33,7 +33,7 @@ cd guitarpro-mcp-tools
 npm run setup
 ```
 
-默认输出 Codex 配置。使用 `mcpServers` 的 JSON 客户端请将最后一行换成 `npm run setup -- --json`。首次运行会安装锁定版本的依赖，在临时目录启动 MCP，试写并回读一个静音小节。看到 **`OK · Guitar Pro MCP 2.0.0 · 31 tools`** 即表示本地自检通过。
+默认输出 Codex 配置。使用 `mcpServers` 的 JSON 客户端请将最后一行换成 `npm run setup -- --json`。首次运行会安装锁定版本的依赖，在临时目录启动 MCP，试写并回读一个静音小节。看到 **`OK · Guitar Pro MCP 2.1.0 · 32 tools`** 即表示本地自检通过。
 
 **2. 复制配置到客户端。** 脚本已填好 Node、服务入口和 Python 的绝对路径，不会改写客户端设置。
 
@@ -46,7 +46,7 @@ npm run setup
 
 > 请调用 `gp_status`，告诉我版本号、输入目录和输出目录。
 
-返回版本 `2.0.0` 即可开始。把已有乐谱放进返回的 `inbox`，新版本会写到 `output`。客户端会启动服务，无需另开终端运行 `npm start`。
+返回版本 `2.1.0` 即可开始。把已有乐谱放进返回的 `inbox`，新版本会写到 `output`。客户端会启动服务，无需另开终端运行 `npm start`。
 
 ### 常见问题
 
@@ -87,17 +87,35 @@ npm run setup
 
 </details>
 
-## 2.0.0 更新
+## 2.1.0 更新
 
-本版新增 6 个工具，共 31 个。[查看多声部编辑和录音对齐示例](#多声部参考录音与结构)。
+新增 `gp_replay`，共 32 个工具。**默认保留试听窗口的采样率和声道**。`audioProfile` 只控制回传给客户端的副本，不改变源文件、本地分析、保存的 WAV、缓存或 GP8 导出。
+
+| `audioProfile` | 回传内容 | 适用场景 |
+|---|---|---|
+| `analysis` | 仅测量结果和 `sourceEvidence`，无音频 | 定位起音、主音高和待复核区间 |
+| `draft` | 最高 16 kHz 单声道 | 快速找段落 |
+| `standard` | 最高 24 kHz 单声道 | 粗听节奏、筛选版本 |
+| `original`（默认） | 完整 PCM16 窗口 | 核实疑难音、滑音、泛音、瞬态、音色、声像和最终 A/B |
+
+`gp_listen`、`gp_reference` 的 `listen` 操作、`gp_audition`、`gp_variation_test`、`gp_ab_compare` 均支持这些选项。先用 `{"audioProfile":"analysis"}` 找出值得细听的位置。`sourceEvidence.reviewMs` 相对于未变速的源窗口起点，单主音高估计无法分离多声部。声道明显失衡、相位抵消、严重带宽损失、削波风险、超过两声道或转换后的采样率不一致时，轻量试听会整组退回 `original`。请检查 `audioDelivery.profile` 和 `reason`。
+
+同一连接和工作区中，若整组 PCM 窗口都以同一档位发过，响应仅保留测量结果和片段 ID。若有新片段则整组按序发送。`audioDelivery.sent:false` 表示本次未附音频。
+
+- 用 `gp_replay` 传入 `audioDelivery.clips[0].clipId` 对应的 `{"clipId":"<UUID>"}`，默认取回原质量快照。显式指定的 `channel`、`speed`、`sampleRate` 已生效。快照不跟随文件变化。仅分析时不生成 ID。
+- 快照只在内存中保留，每个服务进程最多 128 段、48 MiB，最多保留 8 个工作区。重连或快照过期后，给原请求加 `"forceAudio":true` 重取当前窗口。`"audio":true` 且未指定档位时沿用旧行为，每次发送完整窗口。`"audio":false` 始终关闭音频，不能与强制发送同时使用。
+
+### 2.0.0 功能回顾
+
+[查看多声部编辑和录音对齐示例](#多声部参考录音与结构)。
 
 - 用 `gp_write_voice` 在同一有弦谱表上写入最多 4 个声部，保存前检查多个声部是否同时占用同一根弦。
 - 用 `gp_reference` 关联 WAV，按反复段落的演奏遍次试听。用 `gp_backing` 在 GP8 乐谱副本中嵌入或移除录音。
 - 用 `gp_instruments` 查调弦，用 `gp_structure` 预览小节、音轨和速度改动，用 `gp_compact` 检查失去引用的 GPIF 定义。
 
-**从 1.6 升级**
+### 从 2.0 或 1.6 升级
 
-在没有本地改动的 `main` 分支依次运行 `git pull --ff-only`、`npm ci --ignore-scripts` 和 `npm run doctor`。重启 MCP 客户端后，调用 `gp_status` 确认版本为 `2.0.0`，并核对工作目录。新版调整了 MIDI 和 RSE 混合音轨的导出策略及缓存键，首次原生导出可能需要重新渲染，原文件保留。
+在没有本地改动的 `main` 分支依次运行 `git pull --ff-only`、`npm ci --ignore-scripts` 和 `npm run doctor`。重启 MCP 客户端后，调用 `gp_status` 确认版本为 `2.1.0`，并核对工作目录。从 1.6 升级时，因 2.0 调整过 MIDI 和 RSE 混合音轨的缓存键，首次原生导出可能需要重新渲染，原文件保留。
 
 ## 用一个静音小节试运行
 
@@ -121,10 +139,11 @@ npm run setup
 
 | 工具 | 用途 |
 | --- | --- |
-| `gp_status` | 检查目录、Python 和桌面程序。 |
+| `gp_status` | 检查目录、Python、桌面程序、磁盘占用和音频回传统计。 |
 | `gp_inspect` | 读取谱面概览或最多 16 小节的节拍与音符细节，可附毫秒时间。 |
 | `gp_render` | 整曲 WAV，默认复用经校验的结果。支持离线预览和 GP8 桌面导出。 |
 | `gp_listen` | 从 WAV 取窗，选声道、按原调变速或只保存本地片段。 |
+| `gp_replay` | 按片段 ID 重听最近的 PCM16 窗口，可切换试听档位。 |
 | `gp_write_voice` | 在有弦谱表上创建、续写、替换和清空 V1–V4，检查草稿和完成稿。 |
 | `gp_reference` | 关联外置 WAV，按谱面位置或录音时间双向查询、按遍次取窗。 |
 | `gp_backing` | 检查、封装或拆除 GP8 原生录音。 |
@@ -169,9 +188,11 @@ npm run setup
 
 ### Codex 会话存储
 
-Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本地会话文件](https://learn.chatgpt.com/docs/reference/troubleshooting)。我们曾在一次本地扒谱中观察到单个会话文件超过 1 GiB。即使试听命中了缓存，工具仍可能再次返回音频。更改 `GP8_WORKSPACE` 或清理 `.tmp/guitarpro-mcp/` 都不会缩小已有的会话记录。
+Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本地会话文件](https://learn.chatgpt.com/docs/reference/troubleshooting)。我们曾在一次本地扒谱中观察到单个会话文件超过 1 GiB。渲染缓存命中仍可能产生新的会话数据。更改 `GP8_WORKSPACE` 或清理 `.tmp/guitarpro-mcp/` 都不会缩小已有的会话记录。
 
-**减少重复回传**　只试听需要核对的小节。只看测量结果时，给 `gp_audition`、`gp_variation_test` 或 `gp_ab_compare` 传入 `"audio": false`。这样响应中不附带音频，但仍可能执行渲染。
+**减少重复回传**　按需选择[试听档位](#210-更新)，只听要核对的小节。`"audio":false` 不附音频，仍可能执行渲染。重连后去重记录会重置。
+
+`gp_status.audioTransfer` 统计本连接、当前工作区已发送的 Base64 音频字节，以及相比每次发送完整 PCM16 窗口节省的字节。仅分析请求、JSON、图片和客户端额外副本均不计入对照。`gp_status.storage` 估算 `inbox`、`output`、`jobs` 的逻辑文件大小，临时试听已计入 `output`。`partial:true` 表示统计不完整。两项都无法衡量客户端会话文件的实际大小。
 
 **如果 C 盘空间紧张**，先检查 Windows 下的 `%USERPROFILE%\.codex\sessions`。如果自定义了 `CODEX_HOME`，请检查该目录下的 `sessions`。确认它占用较大后，可以只迁移这个目录，归档目录 `archived_sessions`、配置和插件保留原位。
 
@@ -293,7 +314,7 @@ Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本�
 
 ## 快速复听与 A/B 对比
 
-升级后重连 MCP 并确认 `gp_status` 返回 2.0.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
+升级后重连 MCP 并确认 `gp_status` 返回 2.1.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
 
 ```json
 {"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
@@ -344,7 +365,7 @@ GP8 导出到独立临时任务目录时，资源管理器可能短暂弹出。�
 2. 调用 `gp_render`，传入 `{"ref":"band.gp","mode":"gp8"}`。缓存未命中时，工具会用 GP8 打开临时副本并操作导出窗口。请保持桌面解锁，避免遮挡窗口。建议将客户端超时设为 120 秒。`gp_render` 的桌面模式只支持整首 .gp 乐谱。`dryRun:true` 仅检查乐谱和 GP8 程序，不打开窗口。
 3. 从返回路径中取出文件名，调用 `gp_listen`，例如 `{"file":"<uuid>.gp8.wav","startMs":2000,"durationMs":4000}`。也可传入离线试听的文件名，或用 `{"folder":"inbox","file":"take.wav"}` 读取自己的录音。
 
-`gp_listen` 默认向宿主发送 PCM16 音频和测量结果。普通 RIFF WAV 最大支持 4 GiB，每次截取 50–10,000 毫秒，默认 4 秒。直接返回的 PCM 数据上限为 2,205,000 字节。超出时可缩短片段，或设置 `"audio": false` 和 `"saveClip": true` 将片段保存在本地。原生导出和完整缓存校验另有 128 MiB 的限制。
+`gp_listen` 默认首次发送 PCM16 音频，每次都返回测量结果。普通 RIFF WAV 最大支持 4 GiB，每次截取 50–10,000 毫秒，默认 4 秒。直接返回的 PCM 数据上限为 2,205,000 字节。超出时可缩短片段，或设置 `"audio": false` 和 `"saveClip": true` 将片段保存在本地。原生导出和完整缓存校验另有 128 MiB 的限制。
 
 桌面导出为实验功能，已在简体中文版 GP8 实测，也支持识别英文菜单。界面变化或焦点切换可能导致导出中断。重试前请关闭选区导出、分轨导出、倒计时和节拍器。
 
@@ -366,6 +387,8 @@ GP8 可能禁用纯 MIDI 谱的音频菜单，也可能在 MIDI 和 RSE 混合�
 ## 开发与署名
 
 GP8 开启“导出完成后打开目录”时，可在空闲桌面运行 `npm run test:gp8 -- --rse --sync --batch --four --check-folder 1`，验证参考脉冲隔离、批量试听和关窗。若系统没有弹出独立窗口，省略 `--check-folder` 可单独验收音频。
+
+运行 `npm run bench:audio` 做六次校准试听，对比每次全量回传、默认去重和分档回传。若另有已安装依赖的 2.0 仓库，可用 `npm run bench:audio -- --baseline ../path-to-2.0` 跨版本对照。检查项目包括音高、起音、保存的 PCM 和实际 Base64 附件大小。
 
 运行 `npm test` 执行单元和 stdio 集成测试。Windows 下运行 `npm run doctor -- --launch` 可保存并打开一份静音谱。实际回放和模型听辨准确率需要另外评估。
 

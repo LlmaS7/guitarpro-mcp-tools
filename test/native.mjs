@@ -166,6 +166,23 @@ try{
     if(i===1){
       const audit=await call('gp_audit',{ref:options.ref,renderFile:path.basename(info.file),checks:['renderConsistency']})
       assert.ok(audit.render.scoreMatches&&audit.render.audioMatches&&audit.render.complete)
+      const args={file:path.basename(info.file),durationMs:1000}
+      const expectedClip=Buffer.from(analyzeWav(fs.readFileSync(info.file),args,true).audio,'base64')
+      const evidence=await call('gp_listen',{...args,audioProfile:'analysis'})
+      assert.equal(evidence.audioDelivery.sent,false)
+      const first=await call('gp_listen',{...args,audioProfile:'standard'})
+      assert.equal(first.audioDelivery.sent,true)
+      assert.equal(first.outputSha256,hash(expectedClip))
+      const duplicate=await call('gp_listen',{...args,audioProfile:'standard'})
+      assert.equal(duplicate.audioDelivery.sent,false)
+      const clipId=first.audioDelivery.clips[0].clipId
+      const reply=await c.callTool({name:'gp_replay',arguments:{clipId}})
+      const replay=Buffer.from(reply.content.find(v=>v.type==='audio').data,'base64')
+      assert.ok(replay.equals(expectedClip))
+      assert.equal(hash(fs.readFileSync(info.file)),info.sha256)
+      assert.equal(hash(fs.readFileSync(files.gp)),sha256)
+      if(options.ref==='pulse.gp') assert.equal(hash(fs.readFileSync(path.join(status.inbox,options.ref))),expected)
+      console.log('GP8 PCM16 replay identical, GP and full WAV unchanged',first.audioDelivery)
     }
     assert.deepEqual((await call('gp_status')).jobs,[])
   }

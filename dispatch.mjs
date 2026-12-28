@@ -4,6 +4,9 @@ import {fork} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {storage,pickRoot} from './workspace.mjs'
 import {fault,inspectJob,signalCancel,clearSignal} from './jobs.mjs'
+import {audioSession,deliveryPlan} from './audio-delivery.mjs'
+
+const audio=audioSession()
 
 export async function project(server){
   let root
@@ -126,6 +129,9 @@ function schedule(job){
 }
 export async function invoke(server,name,args,signal){
   const {env,base}=await project(server)
+  if(name==='gp_replay') return audio.replay(base,args)
+  const plan=deliveryPlan(name,args)
+  if(plan) args={...args,audio:plan.profile!=='analysis'}
   if(name==='gp_recover'&&['inspect','collect_diagnostics'].includes(args.action)){
     const previous=failures.get(args.jobId)
     if(previous?.base===base&&!previous.diagnostic.retained)
@@ -167,7 +173,11 @@ export async function invoke(server,name,args,signal){
   const abort=()=>controller.abort()
   if(signal?.aborted) abort()
   signal?.addEventListener('abort',abort,{once:true})
-  try{return await schedule(job)}
+  try{
+    const result=await schedule(job)
+    if(name==='gp_status') result.audioTransfer=audio.status(base)
+    return audio.finish(base,result,plan)
+  }
   finally{signal?.removeEventListener('abort',abort)}
 }
 export function shutdown(){

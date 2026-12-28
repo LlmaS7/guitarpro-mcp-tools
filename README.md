@@ -10,7 +10,7 @@
 
 A local MCP server for preparing, checking and revising Guitar Pro scores. Each saved revision gets its own ID and files.
 
-[Quick start](#quick-start) · [Upgrade from 1.6](#whats-new-in-200) · [Tools](#tools) · [Workspaces](#workspaces-and-temporary-files-in-20)
+[Quick start](#quick-start) · [Upgrade to 2.1](#whats-new-in-210) · [Tools](#tools) · [Workspaces](#workspaces-and-temporary-files-in-20)
 
 > [!IMPORTANT]
 > **Before installation · 安装前须知**
@@ -33,7 +33,7 @@ cd guitarpro-mcp-tools
 npm run setup
 ```
 
-The default output is for Codex. For JSON clients using `mcpServers`, replace the last line with `npm run setup -- --json`. On first use, setup installs the locked dependencies. It starts a local MCP check in a temporary workspace, then exports and reads back one silent bar in memory. Look for **`OK · Guitar Pro MCP 2.0.0 · 31 tools`**.
+The default output is for Codex. For JSON clients using `mcpServers`, replace the last line with `npm run setup -- --json`. On first use, setup installs the locked dependencies. It starts a local MCP check in a temporary workspace, then exports and reads back one silent bar in memory. Look for **`OK · Guitar Pro MCP 2.1.0 · 32 tools`**.
 
 **2. Copy the configuration into your client.** Setup fills in absolute paths for Node, the server and Python. It leaves client settings untouched.
 
@@ -46,7 +46,7 @@ The default output is for Codex. For JSON clients using `mcpServers`, replace th
 
 > Call `gp_status` and tell me the version, inbox and output paths.
 
-Check for version `2.0.0`. Place existing scores in the reported `inbox` and find new revisions in `output`. The client starts the server automatically. You can close the setup terminal.
+Check for version `2.1.0`. Place existing scores in the reported `inbox` and find new revisions in `output`. The client starts the server automatically. You can close the setup terminal.
 
 ### Troubleshooting
 
@@ -87,17 +87,35 @@ Most users can keep the defaults. Set any optional variables below before genera
 
 </details>
 
-## What's new in 2.0.0
+## What's new in 2.1.0
 
-Six new tools bring the total to 31. [See examples for editing a score and lining it up with a recording](#voices-linked-recordings-and-structure).
+`gp_replay` brings the total to 32 tools. **The default preserves the sample rate and channels of the listening window.** `audioProfile` changes only the inline copy. Source files, local analysis, saved WAVs, caches and GP8 exports keep their existing quality.
+
+| `audioProfile` | Response | When to use it |
+|---|---|---|
+| `analysis` | Measurements and `sourceEvidence` only, no audio | Locate attacks, dominant pitch and uncertain passages |
+| `draft` | Mono, up to 16 kHz | Find a passage |
+| `standard` | Mono, up to 24 kHz | Check basic timing or shortlist takes |
+| `original` (default) | Full PCM16 window | Verify difficult notes, slides, harmonics, transients, tone, stereo and final A/B |
+
+Use these options with `gp_listen`, `gp_reference` (listen), `gp_audition`, `gp_variation_test` and `gp_ab_compare`. Start with `{"audioProfile":"analysis"}` to locate passages for close listening. `sourceEvidence.reviewMs` is relative to the unprocessed source window. The single dominant pitch estimate cannot separate voices. For marked channel imbalance, phase cancellation, severe bandwidth loss, clipping risk, more than two channels or mismatched preview rates, the whole preview batch falls back to `original`. Check `audioDelivery.profile` and `reason`.
+
+Within the same connection and workspace, if all PCM windows have already been sent at the same profile, the response keeps measurements and clip IDs and omits audio. A new clip triggers a full batch in order. `audioDelivery.sent:false` means no audio was attached.
+
+- Pass `{"clipId":"<UUID>"}` to `gp_replay` using an ID from `audioDelivery.clips[0].clipId`. By default this retrieves the original PCM16 snapshot including any explicit `channel`, `speed` and `sampleRate` edits. It does not follow later file changes. Analysis alone creates no ID.
+- Snapshots stay in memory, limited to 128 clips, 48 MiB and eight workspaces per server process. After expiry or reconnect, repeat the source request with `"forceAudio":true` for the current window. Legacy `"audio":true` without a profile always sends the full window. `"audio":false` always disables audio and conflicts with forced delivery.
+
+### Highlights from 2.0.0
+
+[See examples for editing a score and lining it up with a recording](#voices-linked-recordings-and-structure).
 
 - Write up to four voices on a fretted staff with `gp_write_voice`. Check for overlapping notes on the same string before saving.
 - Link a WAV with `gp_reference` and listen to a specific pass through a repeat. Use `gp_backing` to embed or detach the recording in a GP8 copy.
 - Look up tunings with `gp_instruments`, preview bar, track and tempo changes with `gp_structure`, and inspect unused GPIF definitions with `gp_compact`.
 
-**Upgrading from 1.6**
+### Upgrading from 2.0 or 1.6
 
-In a clean checkout on `main`, run `git pull --ff-only`, `npm ci --ignore-scripts` and `npm run doctor`. Restart the MCP client and check that `gp_status` reports `2.0.0` and the expected workspace. The first native export may render again because the cache key changed for mixed MIDI/RSE scores. Existing files stay in place.
+In a clean checkout on `main`, run `git pull --ff-only`, `npm ci --ignore-scripts` and `npm run doctor`. Restart the MCP client and check that `gp_status` reports `2.1.0` and the expected workspace. When upgrading from 1.6, the first native export may render again because 2.0 changed the cache key for mixed MIDI/RSE scores. Existing files stay in place.
 
 ## Try a silent bar
 
@@ -121,10 +139,11 @@ Then try asking your client to inspect bars 1–4 of a file in your inbox, or to
 
 | Tool | What it does |
 | --- | --- |
-| `gp_status` | Reports paths, Python and desktop availability. |
+| `gp_status` | Reports paths, Python, desktop availability, storage and audio transfer totals. |
 | `gp_inspect` | Reads a summary or up to 16 bars of beat data with optional millisecond timing. |
 | `gp_render` | Full WAV with verified reuse. Offline preview or GP8 desktop export. |
 | `gp_listen` | Select WAV channels, change speed or save just a local clip. |
+| `gp_replay` | Resend a recent PCM16 window by clip ID, optionally at another profile. |
 | `gp_write_voice` | Create, append, replace or clear voices V1–V4 on fretted staves. Check drafts and final scores. |
 | `gp_reference` | Link a WAV once, query score and recording positions in both directions and listen by occurrence. |
 | `gp_backing` | Inspect, embed or detach native GP8 backing audio. |
@@ -169,9 +188,11 @@ New audition clips have a 24-hour lifetime and a 256 MiB soft budget. New score 
 
 ### Codex session storage
 
-Codex can embed returned WAV clips, screenshots and spectrograms in [local session files](https://learn.chatgpt.com/docs/reference/troubleshooting). One transcript exceeded 1 GiB during a local transcription project. Even a cache hit can return audio again. Moving `GP8_WORKSPACE` or clearing `.tmp/guitarpro-mcp/` leaves existing chat history untouched.
+Codex can embed returned WAV clips, screenshots and spectrograms in [local session files](https://learn.chatgpt.com/docs/reference/troubleshooting). One transcript exceeded 1 GiB during a local transcription project. A render cache hit alone does not prevent client storage. Moving `GP8_WORKSPACE` or clearing `.tmp/guitarpro-mcp/` leaves existing chat history untouched.
 
-**Reduce repeat audio first.** Request only the bars you need. For measurements alone, pass `"audio": false` to `gp_audition`, `gp_variation_test` or `gp_ab_compare`. This omits audio from the response. A render may still run.
+**Limit repeated audio.** Use the [listening profiles](#whats-new-in-210) and request only the bars you need. `"audio":false` omits audio but may still render. A new connection starts with empty replay history.
+
+Check `gp_status.audioTransfer` for the Base64 audio bytes sent and saved compared with full PCM16 responses in this workspace and connection. The comparison excludes analysis-only requests, JSON, images and client-side copies. `gp_status.storage` estimates logical file sizes in `inbox`, `output` and `jobs`. Temporary clips count toward output. `partial:true` means the scan was incomplete. Neither figure measures the client's session files.
 
 **If C: is short on space**, check `%USERPROFILE%\.codex\sessions` on Windows, or the `sessions` folder under a custom `CODEX_HOME`. If it accounts for much of the usage, consider moving just that folder. Leave `archived_sessions`, settings and plugins in place.
 
@@ -293,7 +314,7 @@ Fields also include `subtitle`, `album`, `words`, `wordsAndMusic`, `copyright`, 
 
 ## Audition and A/B review
 
-Reconnect after updating and check for 2.0.0 in `gp_status`. Use output UUIDs or inbox basenames. Example arguments to `gp_audition` follow.
+Reconnect after updating and check for 2.1.0 in `gp_status`. Use output UUIDs or inbox basenames. Example arguments to `gp_audition` follow.
 
 ```json
 {"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
@@ -344,7 +365,7 @@ Explorer may briefly appear when GP8 saves a temporary WAV. The controller only 
 2. Call `gp_render` with `{"ref":"band.gp","mode":"gp8"}`. A cache miss opens a temporary copy in GP8 and drives its export dialog. Leave the desktop unlocked and the window unobstructed. Allow 120 seconds in the client. Desktop export via `gp_render` accepts whole .gp scores only. A dry run checks the score and GP8 executable without opening the UI.
 3. Pass just the filename from the returned path to `gp_listen`, for example `{"file":"<uuid>.gp8.wav","startMs":2000,"durationMs":4000}`. The same tool accepts preview files, or `{"folder":"inbox","file":"take.wav"}` for your own recording.
 
-By default, `gp_listen` sends PCM16 audio and measurements to the host. It reads windows of 50–10,000 ms (default 4 seconds) from ordinary RIFF WAV files up to 4 GiB. Inline audio is limited to 2,205,000 PCM bytes. For larger clips, shorten the window or set `"audio": false` and `"saveClip": true` to save locally. Native exports and full cache verification have a separate 128 MiB limit.
+By default, `gp_listen` sends PCM16 audio on first delivery and measurements on every call. It reads windows of 50–10,000 ms (default 4 seconds) from ordinary RIFF WAV files up to 4 GiB. Inline audio is limited to 2,205,000 PCM bytes. For larger clips, shorten the window or set `"audio": false` and `"saveClip": true` to save locally. Native exports and full cache verification have a separate 128 MiB limit.
 
 Desktop automation is experimental. Tested on a Simplified Chinese GP8 installation. English labels are also recognized. UI changes or focus loss can interrupt export. Disable selection, separate tracks, count-in and metronome before retrying.
 
@@ -366,6 +387,8 @@ GP8 may disable export on all-MIDI scores or omit MIDI tracks from mixed MIDI/RS
 ## Development and attribution
 
 With GP8 configured to open the export folder, run `npm run test:gp8 -- --rse --sync --batch --four --check-folder 1` on an idle Windows desktop to check pulse isolation, batching and window closure. Omit `--check-folder` when Explorer does not open a standalone window.
+
+Run `npm run bench:audio` for a six-call calibration test comparing repeated full delivery, default deduplication and profiled delivery. To use a separate installed 2.0 checkout as the baseline, run `npm run bench:audio -- --baseline ../path-to-2.0`. This test checks pitch, onset, saved PCM and the actual Base64 attachment sizes.
 
 Run `npm test` for unit and stdio integration tests. For a Windows desktop smoke test, run `npm run doctor -- --launch` to save and open a silent score. Desktop playback and model listening accuracy require separate evaluation.
 

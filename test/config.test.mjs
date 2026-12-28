@@ -44,7 +44,7 @@ test('setup checks both formats, pins Python and leaves the selected project and
   const settings={CODEX_HOME:home,GP8_CLOSE_EXPORT_FOLDER:'0',SECRET_FOR_TEST:'never-print'}
   const json=setup(['--json','--workspace',home],settings)
   assert.equal(json.status,0,json.stderr)
-  assert.match(json.stderr,/OK .*31 tools/)
+  assert.match(json.stderr,/OK .*32 tools/)
   const entry=JSON.parse(json.stdout).mcpServers.guitarpro
   assert.equal(entry.command,process.execPath)
   assert.deepEqual(entry.args,[path.join(root,'server.mjs')])

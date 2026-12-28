@@ -4,8 +4,14 @@ import {spawnSync} from 'node:child_process'
 import {renderer,hash} from './render.mjs'
 import {analyzeFile,analyzeWav,pcmHeader} from './wav.mjs'
 
+export const audibleProfile=z.enum(['draft','standard','original'])
+export const deliverySettings={
+  audio:z.boolean().optional().describe('False returns measurements only. True without a profile always sends the full PCM16 window.'),
+  audioProfile:z.enum(['analysis',...audibleProfile.options]).optional().describe('Inline only. analysis: metrics, draft: 16 kHz mono, standard: 24 kHz mono, original (default): full PCM16. Use original for uncertain notes, tone and stereo.'),
+  forceAudio:z.boolean().optional().describe('Resend the entire batch even if every clip has already been returned in this session.')
+}
 export const listenSettings={
-  audio:z.boolean().default(true),saveClip:z.boolean().default(false),
+  ...deliverySettings,saveClip:z.boolean().default(false),
   channel:z.enum(['original','left','right','mix']).default('original'),
   speed:z.number().min(.5).max(1.5).default(1),
   sampleRate:z.int().min(8000).max(48000).optional(),
@@ -51,7 +57,9 @@ function processClip(src,{speed,channel,sampleRate}){
 
 export function listenWav(filePath,a,io,expectedSha256){
   const {speed=1,channel='original',audio=true,saveClip=false,cache='reuse',sampleRate}=a
-  const src=analyzeFile(filePath,a,true,{pcmLimit:32*1024**2})
+  const signal=a.audioProfile==='analysis'?'review':false
+  const measured=analyzeFile(filePath,a,true,{pcmLimit:32*1024**2,signal})
+  const src=signal?io.reviewWindow(measured):measured
   if(expectedSha256&&src.sha256!==expectedSha256) throw Error('Reference recording changed during playback')
   const key=hash(JSON.stringify(['wav-clip-v1',src.sha256,a.startMs??0,a.durationMs,channel,speed,
     sampleRate??src.sampleRate,a.cacheContext??null]))

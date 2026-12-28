@@ -20,7 +20,7 @@ export async function checkServer({home,entry,launch=false,verbose=false}={}){
   try{
     const tools=(await c.listTools()).tools
     for(const name of ['gp_build','gp_render_start','gp_recover','gp_audition','gp_audio_compare','gp_patch','gp_audit','gp_playability','gp_variation_test',
-      'gp_instruments','gp_structure','gp_reference','gp_backing','gp_write_voice','gp_compact']){
+      'gp_instruments','gp_structure','gp_reference','gp_backing','gp_write_voice','gp_compact','gp_replay']){
       if(!tools.some(t=>t.name===name)) throw Error('Missing MCP tool '+name)
     }
     const status=await call('gp_status')
