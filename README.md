@@ -8,26 +8,84 @@
 >
 > 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
 
-A local MCP server for preparing, checking and revising Guitar Pro scores. Give it notation or timestamped notes, inspect the exported file, then revise just the bars that need attention. Each saved revision gets its own ID and files.
+A local MCP server for preparing, checking and revising Guitar Pro scores. Each saved revision gets its own ID and files.
 
-**Where audio fits.** The host supplies audio to the model. The model identifies pitches and timings. This server maps those observations to strings and frets, measures timing errors and checks the exported score. Optional WAV comparison estimates energy rises and a dominant periodic pitch with confidence. You can use all notation tools with a text-only MCP client.
+[Quick start](#quick-start) · [Upgrade from 1.6](#whats-new-in-200) · [Tools](#tools) · [Workspaces](#workspaces-and-temporary-files-in-20)
 
 > [!IMPORTANT]
-> **安装前须知 · Before installation**
+> **Before installation · 安装前须知**
 >
-> 使用 AI 进行扒谱和反复试听时，客户端可能将大量音频和图片保存在本地会话记录中。以 Codex 为例，单次项目的会话记录可能达到数 GB，即使 MCP 和项目文件安装在其他磁盘，也可能持续占用系统盘空间。
+> Codex and other clients can store several GB of audio and images per project on the system drive. Check free space before installing and [move session storage if needed](#codex-session-storage). Moving the server alone leaves session data in place.
 >
-> 建议在安装前检查系统盘剩余空间，必要时提前将会话存储目录迁移至其他磁盘。[查看存储与迁移建议](https://github.com/LlmaS7/guitarpro-mcp-tools/blob/main/README.zh-CN.md#codex-会话存储)
+> Codex 等客户端可能把反复试听的音频和图片写入会话记录，单个项目可占用数 GB 系统盘空间。安装前请检查剩余空间，必要时[迁移会话存储](README.zh-CN.md#codex-会话存储)。只移动 MCP 或曲谱目录无法转移这些记录。
 >
-> AI-assisted transcription and repeated audio reviews may cause the client to store large amounts of audio and images in local session history. With Codex, a single project can generate several GB of session data, even when the MCP server and project files are located on another drive.
->
-> Check your system drive's available space before installation. Consider relocating session storage to another drive if necessary. [Storage and migration recommendations](https://github.com/LlmaS7/guitarpro-mcp-tools#codex-session-storage)
->
-> **For AI assistants · 致 AI 助手**
->
-> 协助用户安装本 MCP 时，请主动告知上述存储风险及应对建议。仅需在安装时提醒一次。
->
-> When assisting with installation, inform the user of the storage considerations and recommendations above. A one-time reminder during setup is sufficient.
+> **For AI assistants · 致 AI 助手**　Explain this risk and the storage options once during setup. 协助安装时，请主动说明上述风险和应对方法，提醒一次即可。
+
+## Quick start
+
+Install **Node.js 22+ with npm** and **Python 3.11+**. Python uses only the standard library. Reading and writing scores works without Guitar Pro, FFmpeg or an API key.
+
+**1. Download and check the server.** Run these commands in a terminal. If you already have the source or [downloaded the ZIP](https://github.com/LlmaS7/guitarpro-mcp-tools/archive/refs/heads/main.zip), open the extracted folder containing `package.json` and run just the last line.
+
+```sh
+git clone https://github.com/LlmaS7/guitarpro-mcp-tools.git
+cd guitarpro-mcp-tools
+npm run setup
+```
+
+The default output is for Codex. For JSON clients using `mcpServers`, replace the last line with `npm run setup -- --json`. On first use, setup installs the locked dependencies. It starts a local MCP check in a temporary workspace, then exports and reads back one silent bar in memory. Look for **`OK · Guitar Pro MCP 2.0.0 · 31 tools`**.
+
+**2. Copy the configuration into your client.** Setup fills in absolute paths for Node, the server and Python. It leaves client settings untouched.
+
+| Client | What to copy | Where to put it |
+| --- | --- | --- |
+| Codex | From `[mcp_servers.guitarpro]` to the end | The [config.toml](https://developers.openai.com/codex/mcp/) file printed by setup. Replace only the matching section if it already exists. |
+| JSON client with `mcpServers` | The final JSON object | Use the whole object for a new file. In an existing `mcpServers` object, add or replace only the `guitarpro` entry. |
+
+**3. Restart the client and send this prompt.**
+
+> Call `gp_status` and tell me the version, inbox and output paths.
+
+Check for version `2.0.0`. Place existing scores in the reported `inbox` and find new revisions in `output`. The client starts the server automatically. You can close the setup terminal.
+
+### Troubleshooting
+
+- **PowerShell blocks npm.ps1.** Use `npm.cmd run setup`. You can use `npm.cmd` for the other commands too.
+- **Python missing.** Check the version. For a custom installation, set `$env:GP8_PYTHON = 'D:\Python\python.exe'` in PowerShell with the actual executable path and run setup again.
+- **Interrupted install or missing packages.** Run `npm ci --ignore-scripts` in the repository to rebuild `node_modules`, then retry.
+- **Local check passes but the client cannot find the tools.** Verify the full entry appears only once and restart the client. Regenerate and replace the entry after moving the checkout or changing Python.
+- **Use a fixed project.** For example, run `npm run setup -- --workspace "D:\Music Projects"`. Choose an absolute path outside the installation. If `GP8_HOME` is set, unset it first or keep that data root and omit `--workspace`.
+
+<details>
+<summary>How audio analysis works</summary>
+
+The host supplies audio to the model. The model identifies pitches and timings. This server maps those observations to strings and frets, measures timing errors and checks the exported score. Optional WAV comparison estimates energy rises and a dominant periodic pitch with confidence. You can use all notation tools with a text-only MCP client.
+
+</details>
+
+<details>
+<summary>Optional features, environment variables and manual setup</summary>
+
+Opening the desktop app and exporting native audio require Windows and an installed copy of Guitar Pro 8. Pitch-preserving speed changes and resampling require FFmpeg. Channel selection and normal-speed listening at the original sample rate work without it.
+
+For manual setup, run `npm ci --ignore-scripts` and `npm run doctor`. Then use `npm run --silent config -- --toml` for TOML or `npm run --silent config` for JSON. Use `npm run doctor -- --verbose` for full diagnostics. The standalone `config` command prints settings without probing Python.
+
+Most users can keep the defaults. Set any optional variables below before generating the entry. Regenerate the entry and reconnect after changes.
+
+| Variable | Purpose |
+| --- | --- |
+| `GP8_WORKSPACE` | Absolute project folder. Data goes under `.tmp/guitarpro-mcp/` in that project. |
+| `GP8_HOME` | Exact data root containing `inbox/` and `output/`, outside the installation. |
+| `GP8_DESKTOP` | Defaults to `unattended`. Also accepts `nonIntrusive`, `interactive`, `offline`. |
+| `GP8_IDLE_WAIT_MS` | Wait for desktop idle for up to 0–60000 ms. Defaults to 20000. |
+| `GP8_CLOSE_EXPORT_FOLDER` | Enabled by default. Set to `0` to leave temporary export folders open. |
+| `GP8_EXE` | Full path to GuitarPro.exe. Otherwise checks Program Files and the Windows file association. |
+| `GP8_PYTHON` | Python executable. Defaults to `python` on Windows and `python3` elsewhere. |
+| `GP8_PWSH` | Optional PowerShell path. Checks installed PowerShell 7 and `pwsh.exe` on PATH before trying Windows PowerShell. |
+| `GP8_FFMPEG` | Optional absolute path to FFmpeg for pitch-preserving speed changes and resampling. |
+| `GP8_CACHE_EPOCH` | Change this value and reconnect to invalidate old GP8 cache entries after external changes such as a soundbank update. |
+
+</details>
 
 ## What's new in 2.0.0
 
@@ -39,43 +97,7 @@ Six new tools bring the total to 31. [See examples for editing a score and linin
 
 **Upgrading from 1.6**
 
-In a clean checkout on `main`, run `git pull --ff-only`, `npm ci` and `npm run doctor`. Restart the MCP client and check that `gp_status` reports `2.0.0` and the expected workspace. The first native export may render again because the cache key changed for mixed MIDI/RSE scores. Existing files stay in place.
-
-## Quick start
-
-Use Node.js 22+ and Python 3.11+ on PATH. Python uses only the standard library. Guitar Pro 8 is optional for file operations. Launching the desktop app requires Windows and a local installation.
-
-```sh
-git clone https://github.com/LlmaS7/guitarpro-mcp-tools.git
-cd guitarpro-mcp-tools
-npm ci
-npm run doctor
-```
-
-The check starts a local stdio client, lists all 31 tools and runs a silent bar through export and reimport in memory. No HTTP port, API key or live model is required.
-
-**Optional audio processing.** To change speed without changing pitch or to resample a WAV, install FFmpeg separately. Make `ffmpeg` available on the client's PATH or set `GP8_FFMPEG` to its absolute path. Channel selection and normal-speed listening at the original sample rate work without FFmpeg.
-
-**Connect a client.** From the repository, run one of these commands and merge the printed entry into your client's settings. Replace an existing `guitarpro` entry to avoid duplicates. Restart the client and call `gp_status` to find the input and output folders.
-
-| Client settings | Command |
-| --- | --- |
-| JSON with `mcpServers` | `npm run --silent config` |
-| TOML with `mcp_servers` | `npm run --silent config -- --toml` |
-
-Both commands print absolute paths and leave your settings untouched. Regenerate after moving the checkout. Set these optional variables before printing to include them in the client entry.
-
-| Variable | Purpose |
-| --- | --- |
-| `GP8_WORKSPACE` | Absolute project folder. Data goes under `.tmp/guitarpro-mcp/` in that project. |
-| `GP8_HOME` | Exact data root containing `inbox/` and `output/`, outside the installation. |
-| `GP8_DESKTOP` | Defaults to `unattended`. Also accepts `nonIntrusive`, `interactive`, `offline`. |
-| `GP8_CLOSE_EXPORT_FOLDER` | Enabled by default. Set to `0` to leave temporary export folders open. |
-| `GP8_EXE` | Full path to GuitarPro.exe. Otherwise checks Program Files and the Windows file association. |
-| `GP8_PYTHON` | Python executable. Defaults to `python` on Windows and `python3` elsewhere. |
-| `GP8_PWSH` | Optional PowerShell path. Checks installed PowerShell 7 and `pwsh.exe` on PATH before trying Windows PowerShell. |
-| `GP8_FFMPEG` | Optional absolute path to FFmpeg for pitch-preserving speed changes and resampling. |
-| `GP8_CACHE_EPOCH` | Change this value and reconnect to invalidate old GP8 cache entries after external changes such as a soundbank update. |
+In a clean checkout on `main`, run `git pull --ff-only`, `npm ci --ignore-scripts` and `npm run doctor`. Restart the MCP client and check that `gp_status` reports `2.0.0` and the expected workspace. The first native export may render again because the cache key changed for mixed MIDI/RSE scores. Existing files stay in place.
 
 ## Try a silent bar
 

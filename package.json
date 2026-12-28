@@ -8,6 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "setup": "node setup.mjs",
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
     "doctor": "node test/client.mjs",

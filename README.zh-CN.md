@@ -8,26 +8,84 @@
 >
 > 本项目的重构、实现、测试与文档全部由 **GPT-6.3 Astra** 完成。针对 GPT-6.3 Astra 及其他能通过宿主应用分析音频的模型设计。
 
-这是一个在本机运行的 MCP 服务。你可以把现有记谱或带时间戳的音符交给它，导出 Guitar Pro 乐谱，再按小节检查和修订。每次保存都会生成新的版本 ID 和文件。
+这是一个在本机运行的 MCP 服务，可用来制作、检查和修订 Guitar Pro 乐谱。每次保存都会生成独立的版本 ID 和文件。
 
-**音频由谁来听？** 宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。WAV 对比工具能测量能量突增和单一主导音高，并标出低置信度片段。纯文本 MCP 客户端也可以使用记谱工具。
+[快速开始](#快速开始) · [从 1.6 升级](#200-更新) · [工具一览](#工具一览) · [工作目录和清理](#20-工作目录和清理)
 
 > [!IMPORTANT]
 > **安装前须知 · Before installation**
 >
-> 使用 AI 进行扒谱和反复试听时，客户端可能将大量音频和图片保存在本地会话记录中。以 Codex 为例，单次项目的会话记录可能达到数 GB，即使 MCP 和项目文件安装在其他磁盘，也可能持续占用系统盘空间。
+> Codex 等客户端可能把反复试听的音频和图片写入会话记录，单个项目可占用数 GB 系统盘空间。安装前请检查剩余空间，必要时[迁移会话存储](#codex-会话存储)。只移动 MCP 或曲谱目录无法转移这些记录。
 >
-> 建议在安装前检查系统盘剩余空间，必要时提前将会话存储目录迁移至其他磁盘。[查看存储与迁移建议](https://github.com/LlmaS7/guitarpro-mcp-tools/blob/main/README.zh-CN.md#codex-会话存储)
+> Codex and other clients can store several GB of audio and images per project on the system drive. Check free space before installing and [move session storage if needed](README.md#codex-session-storage). Moving the server alone leaves session data in place.
 >
-> AI-assisted transcription and repeated audio reviews may cause the client to store large amounts of audio and images in local session history. With Codex, a single project can generate several GB of session data, even when the MCP server and project files are located on another drive.
->
-> Check your system drive's available space before installation. Consider relocating session storage to another drive if necessary. [Storage and migration recommendations](https://github.com/LlmaS7/guitarpro-mcp-tools#codex-session-storage)
->
-> **For AI assistants · 致 AI 助手**
->
-> 协助用户安装本 MCP 时，请主动告知上述存储风险及应对建议。仅需在安装时提醒一次。
->
-> When assisting with installation, inform the user of the storage considerations and recommendations above. A one-time reminder during setup is sufficient.
+> **致 AI 助手 · For AI assistants**　协助安装时，请主动说明上述风险和应对方法，提醒一次即可。Explain this risk and the storage options once during setup.
+
+## 快速开始
+
+准备好 **Node.js 22+（含 npm）** 和 **Python 3.11+**。Python 只用标准库。读写乐谱无需 Guitar Pro、FFmpeg 或 API 密钥。
+
+**1. 下载并自检。** 在终端依次运行以下命令。已下载源码的话，直接进入含 `package.json` 的目录，运行最后一行。没有 Git 可以[下载 ZIP](https://github.com/LlmaS7/guitarpro-mcp-tools/archive/refs/heads/main.zip) 并解压。
+
+```sh
+git clone https://github.com/LlmaS7/guitarpro-mcp-tools.git
+cd guitarpro-mcp-tools
+npm run setup
+```
+
+默认输出 Codex 配置。使用 `mcpServers` 的 JSON 客户端请将最后一行换成 `npm run setup -- --json`。首次运行会安装锁定版本的依赖，在临时目录启动 MCP，试写并回读一个静音小节。看到 **`OK · Guitar Pro MCP 2.0.0 · 31 tools`** 即表示本地自检通过。
+
+**2. 复制配置到客户端。** 脚本已填好 Node、服务入口和 Python 的绝对路径，不会改写客户端设置。
+
+| 客户端 | 复制哪一段 | 粘贴到哪里 |
+| --- | --- | --- |
+| Codex | 从 `[mcp_servers.guitarpro]` 到末尾 | 终端提示的 [config.toml](https://developers.openai.com/codex/mcp/) 文件。已有同名配置时只替换这一节，保留其他服务。 |
+| 使用 `mcpServers` 的 JSON 客户端 | 末尾的 JSON 对象 | 新配置可以整段使用。已有 `mcpServers` 时，只合并或替换其中的 `guitarpro` 条目。 |
+
+**3. 重启客户端，发送这句话。**
+
+> 请调用 `gp_status`，告诉我版本号、输入目录和输出目录。
+
+返回版本 `2.0.0` 即可开始。把已有乐谱放进返回的 `inbox`，新版本会写到 `output`。客户端会启动服务，无需另开终端运行 `npm start`。
+
+### 常见问题
+
+- **Windows 提示禁止运行 npm.ps1**　改用 `npm.cmd run setup`。后续命令同样可以用 `npm.cmd`。
+- **找不到 Python**　先确认版本。若 Python 装在自定义位置，在 PowerShell 中运行 `$env:GP8_PYTHON = 'D:\Python\python.exe'`，替换为实际路径后重新运行安装命令。
+- **依赖安装中断或缺包**　在仓库目录执行 `npm ci --ignore-scripts` 后重试。它会重建 `node_modules`。
+- **自检通过但客户端找不到工具**　确认复制了完整条目、没有重复注册且已重启。移动仓库或更换 Python 后，请重新生成并替换配置。
+- **想固定曲谱目录**　例如 `npm run setup -- --workspace "D:\Music Projects"`。请选择安装目录以外的绝对路径。已设置 `GP8_HOME` 时请先取消该变量，或直接使用它指定的数据目录。
+
+<details>
+<summary>音频由谁来听？</summary>
+
+宿主应用把录音交给模型，模型判断音高和起止时间。MCP 负责分配弦品、衡量节拍偏差、导出和回读。WAV 对比工具能测量能量突增和单一主导音高，并标出低置信度片段。纯文本 MCP 客户端也可以使用记谱工具。
+
+</details>
+
+<details>
+<summary>可选功能、环境变量和手动安装</summary>
+
+只有在 Windows 上打开桌面程序或导出原生音色时才需要本机安装 Guitar Pro 8。保调变速和重采样需要 FFmpeg，原速、原采样率试听和选择声道无需它。
+
+希望分步操作时，先执行 `npm ci --ignore-scripts` 和 `npm run doctor`，再用 `npm run --silent config -- --toml` 生成 TOML，或用 `npm run --silent config` 生成 JSON。`doctor` 加 `-- --verbose` 可查看完整状态。单独运行 `config` 只打印配置，不自动探测 Python。
+
+通常可以保留默认值。下列环境变量在生成配置前设置，修改后需重新生成条目并重连客户端。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `GP8_WORKSPACE` | 项目目录绝对路径，数据写入项目内的 `.tmp/guitarpro-mcp/`。 |
+| `GP8_HOME` | 安装目录外的完整数据路径，直接使用其中的 `inbox/` 和 `output/`。 |
+| `GP8_DESKTOP` | 默认 `unattended`，另可选 `nonIntrusive`、`interactive` 和 `offline`。 |
+| `GP8_IDLE_WAIT_MS` | 等待桌面空闲的时间上限，0–60000 毫秒，默认 20000。 |
+| `GP8_CLOSE_EXPORT_FOLDER` | 默认开启。设为 `0` 可保留 GP8 为临时 WAV 打开的资源管理器窗口。 |
+| `GP8_EXE` | GuitarPro.exe 完整路径。未设置时检查 Program Files 和 Windows 文件关联。 |
+| `GP8_PYTHON` | Python 可执行文件。Windows 默认用 `python`，其他平台用 `python3`。 |
+| `GP8_PWSH` | 可选的 PowerShell 完整路径。先查找已安装的 PowerShell 7 和 PATH 中的 `pwsh.exe`，最后尝试 Windows PowerShell。 |
+| `GP8_FFMPEG` | 可选的 FFmpeg 可执行文件绝对路径。保调变速和重采样时使用。 |
+| `GP8_CACHE_EPOCH` | 更改这个值可让 GP8 的历史缓存失效。例如在更换音色库后设置新值并重连。 |
+
+</details>
 
 ## 2.0.0 更新
 
@@ -39,43 +97,7 @@
 
 **从 1.6 升级**
 
-在没有本地改动的 `main` 分支依次运行 `git pull --ff-only`、`npm ci` 和 `npm run doctor`。重启 MCP 客户端后，调用 `gp_status` 确认版本为 `2.0.0`，并核对工作目录。新版调整了 MIDI 和 RSE 混合音轨的导出策略及缓存键，首次原生导出可能需要重新渲染，原文件保留。
-
-## 快速开始
-
-请安装 Node.js 22+ 和 Python 3.11+，并确保命令行能找到它们。Python 只用标准库。读写谱面无需安装 Guitar Pro。直接打开桌面程序需要 Windows 和本机安装的 Guitar Pro 8。
-
-```sh
-git clone https://github.com/LlmaS7/guitarpro-mcp-tools.git
-cd guitarpro-mcp-tools
-npm ci
-npm run doctor
-```
-
-自检会启动一个本地 stdio 客户端，列出 31 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
-
-**可选的音频处理。** 如需保调变速或重采样，请单独安装 FFmpeg，让客户端能从 PATH 找到 `ffmpeg`，或将 `GP8_FFMPEG` 设为可执行文件的绝对路径。按原速、原采样率试听和选择声道均无需 FFmpeg。
-
-**接入客户端。** 在仓库目录运行下列命令之一，将打印出的条目合并到客户端配置中。已有 `guitarpro` 条目时请替换旧条目，避免重复注册。重启客户端后，调用 `gp_status` 查看输入和输出目录。
-
-| 客户端配置格式 | 命令 |
-| --- | --- |
-| 含 `mcpServers` 的 JSON | `npm run --silent config` |
-| 含 `mcp_servers` 的 TOML | `npm run --silent config -- --toml` |
-
-两个命令只打印配置，不改动你的文件。配置使用绝对路径，移动仓库后请重新生成。可以在生成前设置以下环境变量，脚本会将它们写入打印出的条目。
-
-| 环境变量 | 用途 |
-| --- | --- |
-| `GP8_WORKSPACE` | 项目目录绝对路径，数据写入项目内的 `.tmp/guitarpro-mcp/`。 |
-| `GP8_HOME` | 安装目录外的完整数据路径，直接使用其中的 `inbox/` 和 `output/`。 |
-| `GP8_DESKTOP` | 默认 `unattended`，另可选 `nonIntrusive`、`interactive` 和 `offline`。 |
-| `GP8_CLOSE_EXPORT_FOLDER` | 默认开启。设为 `0` 可保留 GP8 为临时 WAV 打开的资源管理器窗口。 |
-| `GP8_EXE` | GuitarPro.exe 完整路径。未设置时检查 Program Files 和 Windows 文件关联。 |
-| `GP8_PYTHON` | Python 可执行文件。Windows 默认用 `python`，其他平台用 `python3`。 |
-| `GP8_PWSH` | 可选的 PowerShell 完整路径。先查找已安装的 PowerShell 7 和 PATH 中的 `pwsh.exe`，最后尝试 Windows PowerShell。 |
-| `GP8_FFMPEG` | 可选的 FFmpeg 可执行文件绝对路径。保调变速和重采样时使用。 |
-| `GP8_CACHE_EPOCH` | 更改这个值可让 GP8 的历史缓存失效。例如在更换音色库后设置新值并重连。 |
+在没有本地改动的 `main` 分支依次运行 `git pull --ff-only`、`npm ci --ignore-scripts` 和 `npm run doctor`。重启 MCP 客户端后，调用 `gp_status` 确认版本为 `2.0.0`，并核对工作目录。新版调整了 MIDI 和 RSE 混合音轨的导出策略及缓存键，首次原生导出可能需要重新渲染，原文件保留。
 
 ## 用一个静音小节试运行
 
