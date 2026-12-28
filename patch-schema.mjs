@@ -15,7 +15,13 @@ const notes=z.array(note).max(12)
 const rhythm={ticks:z.int().min(1).max(15360).optional(),
   duration:z.enum(['Long','DoubleWhole','Whole','Half','Quarter','Eighth','16th','32nd','64th','128th','256th']).optional(),
   dots:z.int().min(0).max(3).optional(),tuplet:z.array(index.max(32)).length(2).optional()}
-const beat=z.strictObject({...rhythm,notes,dynamic:dynamic.optional(),text:text.optional()})
+export const beat=z.strictObject({...rhythm,notes,dynamic:dynamic.optional(),text:text.optional()})
+const nullable=s=>s.nullable().optional()
+const height=z.number().min(0).max(12)
+const percent=z.number().min(0).max(100).optional()
+const bendCurve=z.strictObject({from:height.optional(),mid:height.optional(),to:height,
+  startPercent:percent,midPercent:percent,holdPercent:percent,endPercent:percent})
+  .describe('Semitones in half-semitone steps. Percent offsets round to nearest 1/60, ties upward. Hold needs mid. null clears.')
 const actions={
   replaceNote:{string,newString:string.optional(),fret:fret.optional(),midi:z.int().min(0).max(127).optional()},
   replaceBeat:{notes},
@@ -30,7 +36,11 @@ const actions={
   setTechnique:{string:string.optional(),palmMute:z.boolean().optional(),dead:z.boolean().optional(),letRing:z.boolean().optional(),
     ghost:z.boolean().optional(),hammer:z.boolean().optional(),leftHandTapped:z.boolean().optional(),tap:z.boolean().optional(),
     vibrato:z.enum(['None','Slight','Wide']).optional(),beatVibrato:z.enum(['None','Slight','Wide']).optional(),
-    slide:z.int().min(0).max(255).optional().describe('GPIF slide flags'),accent:z.int().min(0).max(31).optional(),
+    slide:z.int().min(0).max(255).optional().describe('GPIF slide flags. Do not combine with slideIn or slideOut.'),
+    slideIn:nullable(z.enum(['fromBelow','fromAbove'])),
+    slideOut:nullable(z.enum(['shift','legato','down','up','pickDown','pickUp'])),
+    accent:nullable(z.union([z.int().min(0).max(31),z.enum(['tenuto','normal','heavy'])])),
+    staccato:nullable(z.boolean()),bend:nullable(bendCurve),
     tremolo:z.enum(['None','8','16','32']).optional(),wah:z.enum(['None','Open','Closed']).optional(),
     pickStroke:z.enum(['None','Up','Down']).optional()},
   setAutomation:{type:z.enum(['Tempo','Volume','Pan','Sound']),position:z.number().min(0).lt(1).default(0),

@@ -35,8 +35,29 @@ function parseHeader(read,size){
   return {type,channels,hz,bits,stride,offset,frames:length/stride}
 }
 
-function pcmHeader(size,hz,channels){
-  if(size>2205000) throw Error('Clip too large. Use a shorter durationMs')
+// GP8 may leave interleaved float32 samples in its own temporary directory.
+// Require the entire stream to match this export, including clipped samples.
+// Unsupported formats or a short read leave the scratch data for inspection.
+export function matchesGpRaw(wav,fd){
+  const {type,bits,offset,frames,channels}=parseHeader((p,n)=>wav.subarray(p,p+n),wav.length)
+  const samples=frames*channels
+  if(type!==1||bits!==16||fs.fstatSync(fd).size!==samples*4) return false
+  const raw=Buffer.allocUnsafe(64*1024)
+  for(let i=0;i<samples;){
+    const size=Math.min(raw.length,(samples-i)*4)
+    if(fs.readSync(fd,raw,0,size,i*4)!==size) return false
+    for(let j=0;j<size;j+=4,i++){
+      const x=raw.readFloatLE(j)
+      if(!Number.isFinite(x)) return false
+      const expected=Math.max(-32768,Math.min(32767,x*32767))
+      if(Math.abs(expected-wav.readInt16LE(offset+i*2))>2) return false
+    }
+  }
+  return true
+}
+
+export function pcmHeader(size,hz,channels,limit=2205000){
+  if(size>limit) throw Error('Clip too large. Use a shorter durationMs')
   const out=Buffer.alloc(44+size)
   out.write('RIFF');out.writeUInt32LE(size+36,4);out.write('WAVEfmt ',8)
   out.writeUInt32LE(16,16);out.writeUInt16LE(1,20);out.writeUInt16LE(channels,22)
@@ -48,14 +69,14 @@ function pcmHeader(size,hz,channels){
 
 // A small read-only window works identically on a buffer and a seekable file.
 // Coarse energy analysis is independent of the optional pitch observations.
-function analyze(read,size,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7}={},includeAudio=false,signal=false){
+function analyze(read,size,{startMs=0,durationMs=30000,minGapMs=60,riseDb=7}={},includeAudio=false,signal=false,pcmLimit){
   const {type,channels,hz,bits,stride,offset,frames}=parseHeader(read,size)
   if(!Number.isSafeInteger(startMs)||startMs<0||!Number.isFinite(durationMs)||durationMs<=0) throw Error('Invalid window')
   const first=Math.floor(startMs*hz/1000)
   if(first>=frames) throw Error('Start beyond end of audio')
   const end=Math.min(frames,first+Math.ceil(durationMs*hz/1000))
   const hop=Math.round(.01*hz),levels=[]
-  const out=includeAudio?pcmHeader((end-first)*channels*2,hz,channels):null
+  const out=includeAudio?pcmHeader((end-first)*channels*2,hz,channels,pcmLimit):null
   const reduce=Math.max(1,Math.round(hz/12000))
   if(signal&&end-first>hz*31) throw Error('Maximum pitch window is 30 seconds')
   const mono=signal?new Float32Array(Math.ceil((end-first)/reduce)):null
@@ -97,7 +118,7 @@ export function analyzeWav(data,options,includeAudio,signal){
   return analyze((pos,n)=>data.subarray(pos,pos+n),data.length,options,includeAudio,signal)
 }
 
-export function analyzeFile(file,options,includeAudio=false,{digest=true,signal=false}={}){
+export function analyzeFile(file,options,includeAudio=false,{digest=true,signal=false,pcmLimit}={}){
   const fd=fs.openSync(file,'r')
   try{
     const st=fs.fstatSync(fd)
@@ -111,7 +132,7 @@ export function analyzeFile(file,options,includeAudio=false,{digest=true,signal=
       }
       return buffer
     }
-    const info=analyze(read,st.size,options,includeAudio,signal)
+    const info=analyze(read,st.size,options,includeAudio,signal,pcmLimit)
     if(digest){
       const hash=createHash('sha256'),buffer=Buffer.allocUnsafe(256*1024)
       for(let i=0;i<st.size;i+=buffer.length){

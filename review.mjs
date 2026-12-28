@@ -4,8 +4,10 @@ import {model} from '@coderline/alphatab'
 import {hash,wavPath} from './render.mjs'
 import {analyzeFile} from './wav.mjs'
 import {compareFiles} from './audio-compare.mjs'
-import {timeline,writtenTicks,positionShift} from './timing.mjs'
+import {referenceContext} from './reference.mjs'
+import {mappedPoint,coordinate,timeline,writtenTicks,positionShift} from './timing.mjs'
 import {detail} from './score.mjs'
+import {stringCollisions} from './collisions.mjs'
 
 const where=(bar,track,staff,voice,beat)=>({bar,track,staff,voice,beat})
 const priority={high:0,medium:1,low:2}
@@ -71,7 +73,18 @@ export function review(src,a,io,playOnly=false){
   const result={scoreSha256,startBar:start,endBar:end,track:a.track,checks:[...run],scaleMm:scale,
     timing:times?'linear':'Non-linear score. No absolute travel times, alignment or repeat expansion.',
     caveat:'Review suggestions only. Movement depends on hand size, position, technique and the recording.'}
-  const occupied=new Map()
+  if(src.bytes&&/\.gp$/i.test(src.path)&&!playOnly){
+    try{
+      const ctx=referenceContext(src,io)
+      if(ctx.summary.status!=='none'||ctx.repeated){
+        const visits=ctx.rows.filter(r=>r.bar>=start&&r.bar<=end)
+        result.reference={...ctx.summary,visits:visits.slice(0,limit).map(r=>mappedPoint(ctx,coordinate(ctx.rows,r))),
+          totalVisits:visits.length}
+        if(ctx.repeated) result.timing='Unfolded reference visits. Movement review uses written order only.'
+        if(ctx.summary.status==='unavailable') add('integrity','REFERENCE_UNAVAILABLE','medium',{},ctx.summary.reason)
+      }
+    }catch(e){result.timingLimitation=e.message}
+  }
   const str=(st,n)=>st.tuning.length+1-n.string
   for(const [ti,t] of s.tracks.entries()){
     if(a.track&&a.track!==ti+1) continue
@@ -84,8 +97,13 @@ export function review(src,a,io,playOnly=false){
         const expected=mb.calculateDuration()
         const rate=times?(times[i+1]-times[i])/expected:0
         const atBar=where(i+1,ti+1,si+1)
-        occupied.clear()
         if(!bar){add('structure','MISSING_BAR','high',atBar,'Staff has no bar here.');continue}
+        if(run.has('structure')) for(const hit of stringCollisions(st,bar)){
+          const {voice,beat,fret}=hit.occupants[1]
+          const loc={...atBar,voice,beat,fret}
+          if(times) loc.ms=rnd(times[i]+hit.overlap.startTick*rate)
+          add('structure','STRING_COLLISION','high',loc,'Simultaneous notes use the same string.',hit)
+        }
         for(const [vi,voice] of bar.voices.entries()){
           if(voice.isEmpty) continue
           let tick=0
@@ -126,12 +144,6 @@ export function review(src,a,io,playOnly=false){
               if(key<1||key>st.tuning.length||n.fret<0||n.fret+st.capo>36||n.realValue>127||n.realValue<0)
                 add('structure','PITCH_RANGE','high',loc,'Note outside the playable tuning or pitch range.')
               else if(n.fret+st.capo>24) add('playability','HIGH_FRET','medium',loc,'Verify the number of frets.')
-              if(!beat.graceType){
-                const spans=occupied.get(key)||[]
-                if(seen.has(key)||spans.some(([from,to,v])=>v!==vi&&from<tick+length-1e-5&&to>tick+1e-5))
-                  add('structure','STRING_COLLISION','high',loc,'Simultaneous notes use the same string.')
-                spans.push([tick,tick+length,vi]);occupied.set(key,spans)
-              }
               seen.add(key)
               if(n.isHammerPullOrigin&&(!n.hammerPullDestination||n.hammerPullDestination.string!==n.string||
                  n.hammerPullDestination.fret===n.fret))
@@ -206,9 +218,9 @@ export function review(src,a,io,playOnly=false){
     if(!info.audioMatches||!info.scoreMatches||!info.complete)
       add('renderConsistency','UNVERIFIED_RENDER','high',{},'No intact full render for this exact score was proven.')
   }
-  if(a.evidence&&run.has('pitchEvidence')){
-    const comparison=compareFiles({...a.evidence,startBar:start},io,s)
-    result.evidence={centsDelta:comparison.centsDelta,levelDeltaDb:comparison.levelDeltaDb,
+  if(a.evidence&&run.has('pitchEvidence')&&!result.timingLimitation){
+    const comparison=compareFiles({...a.evidence,startBar:start},io,src)
+    result.evidence={mapping:comparison.mapping,centsDelta:comparison.centsDelta,levelDeltaDb:comparison.levelDeltaDb,
       rises:comparison.rises,leftSha256:comparison.left.sha256,rightSha256:comparison.right.sha256,
       confidence:[comparison.left.confidence,comparison.right.confidence],note:comparison.note}
     for(const item of comparison.issues){
@@ -222,7 +234,7 @@ export function review(src,a,io,playOnly=false){
     if(comparison.left.confidence<.5||comparison.right.confidence<.5)
       add('pitchEvidence','LOW_PITCH_CONFIDENCE','low',{},'Insufficient periodic audio for reliable pitch comparison.')
   }
-  result.unchecked=[['integrity',a.compareTo],['renderConsistency',a.renderFile],['pitchEvidence',a.evidence]]
+  result.unchecked=[['integrity',a.compareTo],['renderConsistency',a.renderFile],['pitchEvidence',result.evidence]]
     .filter(([k,data])=>run.has(k)&&!data).map(([k])=>k)
   const issues=Object.values(groups).flat().sort((a,b)=>priority[a.severity]-priority[b.severity]||
     (b.confidence??1)-(a.confidence??1)||(a.bar||0)-(b.bar||0)).slice(0,limit)

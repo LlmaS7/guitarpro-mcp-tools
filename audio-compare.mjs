@@ -1,6 +1,7 @@
 import {analyzeFile} from './wav.mjs'
-import {wavPath} from './render.mjs'
-import {timeline} from './timing.mjs'
+import {wavPath,hash} from './render.mjs'
+import {timeline,visit,locate,interpolate,upperBound} from './timing.mjs'
+import {referenceContext} from './reference.mjs'
 
 const round=(x,n=2)=>Number(x.toFixed(n))
 const cents=(a,b)=>1200*Math.log2(a/b)
@@ -149,9 +150,10 @@ export function compareSignals(left,right,options={},score){
     const kind=diff!==null&&Math.abs(diff)>=60?'pitch':
       l.db>-45&&r.db<-65?'rightQuiet':r.db>-45&&l.db<-65?'leftQuiet':null
     if(!kind){active=undefined;continue}
-    const bar=grid?grid.findIndex(t=>t>ms+scoreStart):null
+    const mapped=options.playback?.at(ms)
+    const bar=mapped?.playbackBar??(grid?grid.findIndex(t=>t>ms+scoreStart):null)
     if(!active||kind!==active.kind||active.bar!==bar){
-      active={kind,bar,startMs:ms,diffs:[],confidence:0,left:[],right:[],frames:0}
+      active={kind,bar,mapped,startMs:ms,diffs:[],confidence:0,left:[],right:[],frames:0}
       segments.push(active)
     }
     active.endMs=ms
@@ -165,7 +167,7 @@ export function compareSignals(left,right,options={},score){
   }
   const issues=segments.filter(s=>s.frames>=2).map(s=>({
     kind:s.kind,startMs:s.startMs,endMs:s.endMs,
-    ...(s.bar>0?{bar:s.bar,offsetMs:round(scoreStart+s.startMs-grid[s.bar-1])}:{}),
+    ...(s.mapped??(s.bar>0?{bar:s.bar,offsetMs:round(scoreStart+s.startMs-grid[s.bar-1])}:{})),
     ...(s.diffs.length?{cents:round(median(s.diffs)),confidence:round(s.confidence/s.frames),
       leftHz:median(s.left),rightHz:median(s.right)}:{confidence:null})
   }))
@@ -177,13 +179,42 @@ export function compareSignals(left,right,options={},score){
     note:'Window-relative ms. Deltas are right minus left. Curves show [ms, estimated Hz or null, confidence]. No source separation or automatic alignment. Pitch estimates assume one dominant periodic source. Check sustained differences by ear.'}
 }
 
-export function compareFiles(a,io,score){
+export function compareFiles(a,io,src){
   const inputs=[a.left,a.right].map(side=>analyzeFile(wavPath(side,io),
     {startMs:side.startMs,durationMs:a.durationMs,minGapMs:35,riseDb:5},false,{signal:true}))
   const lengths=inputs.map(x=>x.endMs-x.startMs)
   if(lengths.some(n=>n<Math.min(80,a.durationMs)||n<a.durationMs-2))
     throw Error('Audio window exceeds available audio. Shorten durationMs.')
-  return compareSignals(inputs[0],inputs[1],a,score)
+  if(!src?.bytes||!/\.gp$/i.test(src.path))
+    return compareSignals(inputs[0],inputs[1],a,src?.score??src)
+  const ctx=referenceContext(src,io)
+  const {rows,points,binding}=ctx
+  const side=binding&&inputs.find(x=>x.sha256===binding.sha256)
+  const position=a.playbackBar===undefined?{bar:a.startBar,occurrence:a.occurrence}:a
+  const start=a.scoreStartMs??visit(rows,position).scoreMs
+  function at(ms){
+    let scoreMs=start+ms
+    if(side){
+      const mapped=interpolate(points,'timeMs',side.startMs+ms)
+      if(!mapped) return
+      scoreMs=locate(rows,'beat',mapped.value).scoreMs
+    }
+    const row=rows[upperBound(rows,'scoreMs',scoreMs)-1]
+    if(!row||scoreMs>=row.scoreMs+row.durationMs) return
+    const {bar,occurrence,playbackBar}=row
+    return {bar,occurrence,playbackBar,offsetMs:round(scoreMs-row.scoreMs)}
+  }
+  const first=at(0)
+  if(!first) throw Error('Audio mapping starts outside the score or reference coverage')
+  if(side&&a.scoreStartMs!==undefined&&Math.abs(rows[first.playbackBar-1].scoreMs+first.offsetMs-a.scoreStartMs)>1)
+    throw Error('Supplied WAV offset conflicts with scoreStartMs')
+  if(side&&(a.startBar||a.occurrence||a.playbackBar)&&first.playbackBar!==visit(rows,position).playbackBar)
+    throw Error('Supplied WAV offset conflicts with the selected playback visit')
+  const result=compareSignals(inputs[0],inputs[1],{...a,playback:{at}})
+  result.mapping={basis:side?'reference':'score',start:first,reference:ctx.summary,
+    comparisonKey:hash(JSON.stringify([hash(src.bytes),binding?.mappingVersion,first,a.durationMs,
+      ...inputs.map(x=>[x.sha256,x.startMs]),a.minHz,a.maxHz,a.hopMs]))}
+  return result
 }
 
 // Rank only sufficiently voiced, aligned variants. A missing estimate is

@@ -5,6 +5,7 @@ IDs. Text replacements are applied to the original byte stream by gpif.py.
 """
 from copy import deepcopy
 from fractions import Fraction
+from math import floor
 from xml.etree import ElementTree as ET
 
 from gpif import content_span
@@ -95,18 +96,59 @@ def rhythm(edit):
     return node
 
 
+SLIDE_IN = {'fromBelow': 16, 'fromAbove': 32}
+SLIDE_OUT = {'shift': 1, 'legato': 2, 'down': 4, 'up': 8, 'pickDown': 64, 'pickUp': 128}
+ACCENTS = {'tenuto': 16, 'normal': 8, 'heavy': 4}
+
+
+def named_bend(value):
+    if value is None:
+        return []
+    start, end = value.get('startPercent', 0), value.get('endPercent', 100)
+    points = [(start, value.get('from', 0))]
+    if 'mid' in value:
+        points.append((value.get('midPercent', (start+end)/2), value['mid']))
+        if 'holdPercent' in value:
+            points.append((value['holdPercent'], value['mid']))
+    else:
+        require('midPercent' not in value and 'holdPercent' not in value, 'Specify mid for bend midpoint or hold')
+    points.append((end, value['to']))
+    require(all((height*2).is_integer() if isinstance(height, float) else True for _, height in points),
+            'Bend heights require half-semitone increments')
+    return [(floor(offset*60/100 + 0.5), int(height*2)) for offset, height in points]
+
+
 def technique(note, edit):
     for k, name in [('dead', 'Muted'), ('palmMute', 'PalmMuted'), ('tap', 'Tapped'),
                     ('leftHandTapped', 'LeftHandTapped'), ('hammer', 'HopoOrigin')]:
         if k in edit:
             prop(note, name, 'Enable', edit[k])
-    if 'slide' in edit:
-        flags = edit['slide']
+    if 'slide' in edit or 'slideIn' in edit or 'slideOut' in edit:
+        require('slide' not in edit or not {'slideIn', 'slideOut'}.intersection(edit),
+                'Use numeric slide OR named slideIn and slideOut')
+        flags = edit['slide'] if 'slide' in edit else int(get(note, 'Slide', 'Flags', '0'))
+        if 'slideIn' in edit:
+            flags = (flags & ~48) | SLIDE_IN.get(edit['slideIn'], 0)
+        if 'slideOut' in edit:
+            flags = (flags & ~207) | SLIDE_OUT.get(edit['slideOut'], 0)
         require(bin(flags & 48).count('1') <= 1 and bin(flags & 207).count('1') <= 1,
                 'Choose at most one slide in and one slide out')
         prop(note, 'Slide', 'Flags', flags or None)
+    if 'accent' in edit or 'staccato' in edit:
+        if type(edit.get('accent')) is int:
+            require('staccato' not in edit, 'Use numeric accent OR named accent and staccato')
+            flags = edit['accent']
+        else:
+            flags = int(note.findtext('Accent', '0'))
+            if 'accent' in edit:
+                flags = (flags & ~28) | ACCENTS.get(edit['accent'], 0)
+            if 'staccato' in edit:
+                flags = (flags & ~3) | int(bool(edit['staccato']))
+        field(note, 'Accent', flags or None)
+    if 'bend' in edit:
+        bend(note, named_bend(edit['bend']))
     for k, name in [('letRing', 'LetRing'), ('vibrato', 'Vibrato'), ('left', 'LeftFingering'),
-                    ('right', 'RightFingering'), ('accent', 'Accent')]:
+                    ('right', 'RightFingering')]:
         if k in edit:
             field(note, name, edit[k] or None)
     if 'ghost' in edit:
@@ -270,6 +312,16 @@ class Editor:
             ids.append(self.add(node).get('id'))
         field(beat, 'Notes', ' '.join(ids) or None)
 
+    def new_beat(self, staff, track, spec, dynamic='F'):
+        beat = ET.Element('Beat')
+        field(beat, 'Dynamic', spec.get('dynamic', dynamic))
+        ET.SubElement(beat, 'Rhythm', ref=self.add(rhythm(spec)).get('id'))
+        self.replace_notes(beat, staff, track, spec['notes'])
+        beat_fields(beat, spec)
+        upsert(beat, 'Properties')
+        upsert(beat, 'XProperties')
+        return self.add(beat).get('id')
+
     def check_links(self, beat):
         for key in beat.findtext('Notes', '').split():
             old = self.pools['Note'][key]
@@ -355,16 +407,7 @@ class Editor:
             for b in old:
                 self.check_links(b)
                 require(b.find('GraceNotes') is None, 'Cannot replace a grace group')
-            new = []
-            for spec in edit['beats']:
-                b = ET.Element('Beat')
-                field(b, 'Dynamic', spec.get('dynamic', old[0].findtext('Dynamic', 'F')))
-                ET.SubElement(b, 'Rhythm', ref=self.add(rhythm(spec)).get('id'))
-                self.replace_notes(b, staff, track, spec['notes'])
-                beat_fields(b, spec)
-                upsert(b, 'Properties')
-                upsert(b, 'XProperties')
-                new.append(self.add(b).get('id'))
+            new = [self.new_beat(staff, track, spec, old[0].findtext('Dynamic', 'F')) for spec in edit['beats']]
             require(sum(self.length(self.pools['Beat'][k]) for k in new) == offsets[stop]-offsets[pos],
                     'Replacement duration must match the original range')
             one(local, 'Beats').text = ' '.join(ids[:pos] + new + ids[stop:])
@@ -383,8 +426,8 @@ class Editor:
         else:
             if op == 'setTechnique':
                 beat_keys = {'beatVibrato', 'wah', 'pickStroke', 'tremolo'}
-                note_keys = {'palmMute', 'dead', 'letRing', 'ghost', 'hammer', 'tap', 'accent',
-                             'leftHandTapped', 'slide', 'vibrato'}
+                note_keys = {'palmMute', 'dead', 'letRing', 'ghost', 'hammer', 'tap', 'accent', 'staccato',
+                             'leftHandTapped', 'slide', 'slideIn', 'slideOut', 'vibrato', 'bend'}
                 require((note_keys | beat_keys).intersection(edit), 'Specify a technique')
                 beat_fields(beat, edit)
                 if not note_keys.intersection(edit):

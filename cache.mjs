@@ -2,8 +2,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {source} from './engine.mjs'
-import {excerpt} from './audition.mjs'
-import {hash,renderer} from './render.mjs'
+import {excerpt,referenceAnchors} from './audition.mjs'
+import {hash,renderer,auditionKeys} from './render.mjs'
 import {analyzeWav} from './wav.mjs'
 import {storage} from './workspace.mjs'
 
@@ -76,9 +76,20 @@ function clean(args){
   }
   const backends=['preview','gp8'].map(mode=>({mode,...renderer(mode,{})}))
   const groups=new Map()
-  for(const [sha,{file,tracks}] of scores) for(const r of backends) for(let i=0;i<=tracks;i++){
-    const track=i||undefined
-    groups.set(r.key('ranges-v1',sha,track),{file,r,track})
+  const hints=new Set(names.filter(n=>n.startsWith('.gp-ranges-')))
+  for(const [sha,{file,tracks}] of scores){
+    let policy
+    for(const r of backends) for(let i=0;i<=tracks;i++){
+      const track=i||undefined
+      for(const isolated of [false,true]){
+        const keys=auditionKeys(r,sha,track,isolated)
+        if(!hints.has('.gp-ranges-'+keys.group+'.json')) continue
+        policy??=referenceAnchors(fs.readFileSync(file),{python})!==null
+        // A legacy recording-backed hint cannot be verified with today's
+        // stripped archive. Keep all its entries as unselected owners.
+        if(policy===isolated) groups.set(keys.group,{file,r,track,keys})
+      }
+    }
   }
   const pointers=new Map(),wavs=new Set(),shared=new Set(),owned=new Map()
   const files=[]
@@ -90,13 +101,13 @@ function clean(args){
     const size=regular(file,kind==='render'?8192:32768)
     const data=JSON.parse(fs.readFileSync(file,'utf8'))
     if(kind==='render'){
-      const r=backends.find(x=>x.mode===data.mode)
+      const r=data.mode==='listen'?{mode:'listen'}:backends.find(x=>x.mode===data.mode)
       check(r&&data.key===key&&typeof data.sha256==='string'&&digest.test(data.sha256)&&typeof data.file==='string'&&
         uuid.test(data.file.slice(0,36))&&data.file.slice(36)==='.'+r.mode+'.wav'&&!wavs.has(data.file),name)
       wavs.add(data.file)
       pointers.set(key,{name,size,data})
       // Ignore older backend stamps and GP8 epochs, even with the same score hash.
-      if(scores.has(data.scoreSha256)&&key===r.key('full',data.scoreSha256,data.track)){
+      if(r.mode!=='listen'&&scores.has(data.scoreSha256)&&key===r.key('full',data.scoreSha256,data.track)){
         check(data.source===r.source&&(data.track===undefined||r.mode==='preview'&&
           Number.isSafeInteger(data.track)&&data.track>=1&&data.track<=scores.get(data.scoreSha256).tracks),name)
         owned.set(key,{mode:r.mode,full:true})
@@ -112,9 +123,9 @@ function clean(args){
       if(!group){shared.add(x.key);continue}
       // A range index is only a hint. Rebuild the exact disposable excerpt
       // before trusting that this key belongs to one of the selected scores.
-      const {r,track}=group
+      const {r,track,keys}=group
       const part=excerpt([bytes],{start:x.start,end:x.end,track},{python})
-      check(x.key===r.key(['excerpt-v1',x.from-x.start,x.to-x.from],hash(part),track),name)
+      check(x.key===keys.key(part,x.from-x.start,x.to-x.from),name)
       owned.set(x.key,{mode:r.mode,full:false})
     }
     if(group){files.push(name);totalBytes+=size}

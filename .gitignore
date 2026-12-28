@@ -29,3 +29,11 @@ coverage/
 *.midi
 workspace.local.json
 .tmp/
+
+# Optional local FFmpeg installation
+/ffmpeg
+/ffmpeg.exe
+/ffprobe
+/ffprobe.exe
+/FFmpeg-BUILDINFO.json
+/FFmpeg-LICENSE.txt

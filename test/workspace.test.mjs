@@ -110,6 +110,8 @@ test('stdio job lifecycle, offline refusal and workspace isolation',async t=>{
   const status=await a.call('gp_status')
   assert.equal(status.dataRoot,home)
   assert.equal(typeof status.desktop.ready,'boolean')
+  assert.equal(status.desktop.closeExportFolder,process.env.GP8_CLOSE_EXPORT_FOLDER!=='0')
+  assert.equal(status.audition.timeBasis,'score')
   assert.deepEqual(status.jobs,[])
   const {jobId}=await a.call('gp_render_start',{ref:id})
   await assert.rejects(b.call('gp_render_status',{jobId}),/UNKNOWN_JOB/)

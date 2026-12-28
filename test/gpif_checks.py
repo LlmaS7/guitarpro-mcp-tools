@@ -50,6 +50,23 @@ def tags(raw):
 
 
 class GPIF(unittest.TestCase):
+    def test_native_export_promotes_explicit_midi_even_with_an_rse_track(self):
+        midi = '<AudioEngineState>MIDI</AudioEngineState>'
+        rse = '<AudioEngineState>RSE</AudioEngineState>'
+        for previous in (rse, midi):
+            xml = XML.replace('<Name>First</Name>', midi + '<Name>First</Name>').replace(
+                '<Name>Last</Name>', previous + '<Name>Last</Name>')
+            raw = archive(xml)
+            converted = process(raw, {'rseCopy': True})
+            self.assertEqual(entry(converted, SCORE), xml.replace(midi, rse).encode())
+            self.assertEqual(entry(raw, SCORE), xml.encode())
+            self.assertEqual(entry(converted, STYLE), entry(raw, STYLE))
+            self.assertEqual(entry(converted, 'Content/Other'), entry(raw, 'Content/Other'))
+            self.assertEqual(process(converted, {'rseCopy': True}), converted)
+        for unknown in ('', '<AudioEngineState>Unknown</AudioEngineState>', midi+rse):
+            raw = archive(xml.replace(midi, unknown, 1))
+            self.assertEqual(process(raw, {'rseCopy': True}), raw)
+
     def test_tags_and_master_order(self):
         raw = archive()
         self.assertEqual(tags(raw)['fields']['title'], 'A & B')

@@ -300,19 +300,162 @@ def mixer(data, root, spans, changes):
     return report('Mix', rows) if changes.get('readMix') else edits
 
 
-def process(raw, changes):
+class _DecoderPool:
+    """Give alphaTab one mutable Bar or Voice per occurrence of its ID."""
+    def __init__(self, root, tag):
+        self.tag = tag
+        self.pool = root.find(tag + 's')
+        nodes = root.findall(tag + 's/' + tag)
+        self.index = {node.get('id'): node for node in nodes}
+        if len(self.index) != len(nodes) or not all(self.index):
+            raise ValueError('Missing or duplicate ' + tag + ' id')
+        self.next_id = max((int(v) for v in self.index if v.isdecimal()), default=-1) + 1
+        self.seen = set()
+        self.copies = 0
+
+    def take(self, keys, pos, where):
+        key = keys[pos]
+        if key == '-1' or key not in self.index:
+            raise ValueError(f'{where}: missing {self.tag} {key}')
+        if key not in self.seen:
+            self.seen.add(key)
+            return self.index[key]
+        from copy import deepcopy
+        if self.copies + len(self.seen) >= 65536:
+            raise ValueError('Too many staff or voice references')
+        child = deepcopy(self.index[key])
+        keys[pos] = str(self.next_id)
+        child.set('id', keys[pos])
+        self.next_id += 1
+        self.copies += 1
+        self.pool.append(child)
+        return child
+
+
+def decode_unfretted(root, rows, unfretted):
+    # GP8 8.1.5 Save As can insert six dummy open strings and INT_MIN
+    # frets into an unfretted violin. Use its explicit MIDI on this view
+    # only. Never assume fret 0 or invent a replacement for missing MIDI.
+    voices = {n.get('id'): n for n in root.findall('Voices/Voice')}
+    beats = {n.get('id'): n for n in root.findall('Beats/Beat')}
+    notes = {n.get('id'): n for n in root.findall('Notes/Note')}
+    targets, others = set(), set()
+    for col, _, _, slots in rows:
+        picked = targets if col in unfretted else others
+        for key in slots:
+            if key == '-1':
+                continue
+            for beat in voices[key].findtext('Beats', '').split():
+                picked.update(beats[beat].findtext('Notes', '').split())
+    if targets & others:
+        raise ValueError('Ambiguous shared unfretted notes')
+    for key in targets:
+        props = notes[key].find('Properties')
+        fret = props.find("Property[@name='Fret']")
+        string = props.find("Property[@name='String']")
+        midi = props.findtext("Property[@name='Midi']/Number", '')
+        if fret is None and string is None:
+            continue
+        if (fret is None or string is None or fret.findtext('Fret') != '-2147483648'
+                or string.findtext('String') != '0' or not midi.isdecimal() or int(midi) > 127):
+            raise ValueError('Unverified unfretted violin pitch')
+        props.remove(fret)
+        props.remove(string)
+        for name, tag, value in [('Octave', 'Number', int(midi)//12), ('Tone', 'Step', int(midi)%12)]:
+            if props.find(f"Property[@name='{name}']") is None:
+                ET.SubElement(ET.SubElement(props, 'Property', name=name), tag).text = str(value)
+
+
+def decoder_view(root):
+    # Voice._chain in alphaTab 1.8.4 looks up the same slot in the next
+    # bar. Width is local to one staff, not the whole score or track.
+    columns, unfretted = [], set()
+    for t, track in enumerate(ordered_tracks(root), 1):
+        # Older GPIF may declare a grand staff only through Instrument.
+        grand = any(n.get('ref', '').endswith(('-gs', 'GrandStaff')) for n in track.findall('Instrument'))
+        count = max(len(track.findall('Staves/Staff')), 2 if grand else 1)
+        if track.findtext('InstrumentSet/Type') == 'violin':
+            for index, props in enumerate(track.findall('Staves/Staff/Properties')):
+                tuning = props.find("Property[@name='Tuning']")
+                if (tuning is not None and tuning.findtext('Instrument') == 'Undefined'
+                        and tuning.findtext('Pitches', '').split() == ['0']*6):
+                    props.remove(tuning)
+                    unfretted.add(len(columns)+index)
+        columns.extend(f'track {t} staff {s+1}' for s in range(count))
+    widths = [0] * len(columns)
+    bars, voices = _DecoderPool(root, 'Bar'), _DecoderPool(root, 'Voice')
+    rows = []
+    for i, master in enumerate(root.findall('MasterBars/MasterBar'), 1):
+        refs = master.findall('Bars')
+        keys = (refs[0].text or '').split() if len(refs) == 1 else []
+        if not keys or len(keys) != len(columns):
+            raise ValueError(f'Bar {i}: expected {len(columns)} staff references, got {len(keys)}')
+        for col, label in enumerate(columns):
+            where = f'Bar {i} {label}'
+            bar = bars.take(keys, col, where)
+            nodes = bar.findall('Voices')
+            slots = (nodes[0].text or '').split() if len(nodes) == 1 else []
+            if not 1 <= len(slots) <= 4:
+                raise ValueError(f'{where}: expected 1-4 voice slots, got {len(slots)}')
+            widths[col] = max(widths[col], len(slots))
+            rows.append((col, where, nodes[0], slots))
+        refs[0].text = ' '.join(keys)
+
+    # Split all shared bars before changing a slot list. Preserve internal
+    # holes and use only empty placeholders, never new notes or rests.
+    padded = False
+    for col, where, node, slots in rows:
+        if len(slots) < widths[col]:
+            slots.extend(['-1'] * (widths[col] - len(slots)))
+            padded = True
+        for j, key in enumerate(slots):
+            if key != '-1':
+                voices.take(slots, j, f'{where} V{j+1}')
+        node.text = ' '.join(slots)
+    if unfretted:
+        decode_unfretted(root, rows, unfretted)
+    return unfretted or padded or bars.copies or voices.copies
+
+
+def archive(raw):
     src = zipfile.ZipFile(io.BytesIO(raw))
     names = src.namelist()
     if len(names) > 1024 or len(set(names)) != len(names) or sum(i.file_size for i in src.infolist()) > 64*1024**2:
         raise ValueError('Unexpected archive size or duplicate entries')
+    if src.getinfo(SCORE).file_size > 24*1024**2:
+        raise ValueError('Expected UTF-8 GPIF up to 24 MiB')
+    return src
+
+
+def full_span(data, spans, node):
+    start, stop = spans[node]
+    if data.startswith(('</'+node.tag).encode(), stop) and data[stop+len(node.tag)+2:stop+len(node.tag)+3] in (b'>', b' ', b'\n', b'\t', b'\r'):
+        stop = data.index(b'>', stop) + 1
+    elif data[stop-2:stop] != b'/>':
+        raise ValueError('Unrecognized XML span for ' + node.tag)
+    return start, stop
+
+
+def process(raw, changes):
+    if 'compaction' in changes:
+        from compaction import compact
+        return compact(raw, changes['compaction'])
+    if 'backing' in changes:
+        from backing import backing
+        return backing(raw, changes['backing'])
+    src = archive(raw)
+    names = src.namelist()
     data = src.read(SCORE)
     extra = {'AudioEngineState'} if changes.get('rseCopy') else set()
-    if 'patch' in changes:
-        extra.update({'Bars','Voices','Beats','Notes','Rhythms','Automations','Automation','Track'})
+    if 'patch' in changes or 'writeVoice' in changes:
+        extra.update({'Bars','Voices','Beats','Notes','Rhythms','Automations','Automation','Track','Score','MultiVoice'})
     parsed = parse(data, bool(changes), extra)
     if not changes:
         return b'OK'
     root, spans = parsed
+    if 'structure' in changes:
+        from structure import edit_structure
+        return edit_structure(raw, changes['structure'])
     if changes.get('readTags'):
         return read_tags(src, root)
     if changes.get('fingerprints'):
@@ -337,52 +480,25 @@ def process(raw, changes):
         return json.dumps(result).encode()
     replacements, fields, edits = {}, {}, []
     if changes.get('importView'):
-        # alphaTab clones Notes and Beats, but reuses mutable Bar/Voice
-        # instances. Materialize only those aliases in the decoder view.
         # Never publish or send this view to the native renderer.
-        changed = False
-        parents = root.findall('MasterBars/MasterBar')
-        for tag in ('Bar', 'Voice'):
-            seen = set()
-            pool = root.find(tag + 's')
-            if pool is None:
-                break
-            index = {n.get('id'): n for n in pool.findall(tag)}
-            next_id = max((int(v) for v in index if v and v.isdecimal()), default=-1) + 1
-            children = []
-            for parent in parents:
-                refs = parent.find(tag + 's')
-                if refs is None or not refs.text:
-                    continue
-                keys = refs.text.split()
-                for i, key in enumerate(keys):
-                    if key == '-1' or key not in index:
-                        continue
-                    child = index[key]
-                    if key in seen:
-                        from copy import deepcopy
-                        if len(children) > 65536:
-                            raise ValueError('Too many staff or voice references')
-                        child = deepcopy(child)
-                        keys[i] = str(next_id)
-                        child.set('id', keys[i])
-                        next_id += 1
-                        pool.append(child)
-                        changed = True
-                    seen.add(key)
-                    children.append(child)
-                refs.text = ' '.join(keys)
-            parents = children
-        if not changed:
+        if not decoder_view(root):
             return b'OK'
         replacements[SCORE] = ET.tostring(root, encoding='utf-8')
     elif changes.get('rseCopy'):
-        states = [track.find("AudioEngineState") for track in ordered_tracks(root)]
-        if not states or not all(n is not None and n.text == 'MIDI' for n in states):
+        # A silent RSE track can enable GP8 export while all sounding MIDI
+        # tracks disappear from the WAV. Change only explicit engine flags.
+        states = [track.findall('AudioEngineState') for track in ordered_tracks(root)]
+        if any(len(s) != 1 or s[0].text not in ('MIDI', 'RSE') or len(s[0]) for s in states):
             return raw
-        for node in states:
+        midi = [s[0] for s in states if s[0].text == 'MIDI']
+        if not midi:
+            return raw
+        for node in midi:
             lo, hi, _ = content_span(data, spans, node)
             edits.append((lo, hi, b'RSE'))
+    elif 'writeVoice' in changes:
+        from voice_write import write_voice
+        edits = write_voice(data, spans, root, ordered_tracks(root), changes['writeVoice'])
     elif 'patch' in changes:
         from notation import patch
         edits = patch(data, spans, root, ordered_tracks(root), changes['patch'])

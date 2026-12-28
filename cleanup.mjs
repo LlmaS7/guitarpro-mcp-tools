@@ -29,7 +29,7 @@ function readPointer(file,match){
   const stamp=nowStat(file)
   const record=JSON.parse(fs.readFileSync(file,'utf8'))
   check(record&&typeof record.file==='string'&&digest.test(record.key)&&digest.test(record.sha256)&&
-    uuidPattern.test(record.file.slice(0,36))&&['gp8','preview'].includes(record.mode)&&
+    uuidPattern.test(record.file.slice(0,36))&&['gp8','preview','listen'].includes(record.mode)&&
     record.file.slice(36)==='.'+record.mode+'.wav'&&
     (!match||record.key===match[1]))
   return {file,stamp,record}
@@ -37,7 +37,8 @@ function readPointer(file,match){
 function eligible(record){
   return record.temporary===marker&&record.scoreSha256===undefined&&typeof record.batched==='boolean'&&
     Number.isSafeInteger(record.createdMs)&&record.createdMs>0&&typeof record.identity==='string'&&
-    Number.isSafeInteger(record.durationMs)&&record.durationMs>=50&&record.durationMs<=10000
+    Number.isSafeInteger(record.durationMs)&&(record.mode==='listen'
+      ? record.durationMs>0&&record.durationMs<=21000 : record.durationMs>=50&&record.durationMs<=10000)
 }
 // On refresh, preserve the previous caller's file until the grace period
 // expires. Never assume that an arbitrary file named *.wav is disposable.
@@ -93,7 +94,7 @@ export function sweep(dir,now=Date.now()){
       if(!eligible(r)) continue
       const wav=path.join(dir,r.file)
       if(!fs.existsSync(wav)) continue
-      const {size}=ordinary(wav,2205044)
+      const {size}=ordinary(wav,r.mode==='listen'?8*1024**2+44:2205044)
       if(nowStat(wav)!==r.identity) continue
       entries.push({...entry,wav,size,old:!!old})
       total+=size

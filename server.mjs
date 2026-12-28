@@ -3,6 +3,11 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
 import {invoke,shutdown} from './dispatch.mjs'
 import {z} from 'zod'
 import {edits,expectedSha256} from './patch-schema.mjs'
+import {voiceSettings} from './voice-write.mjs'
+import {instrumentSettings} from './instruments.mjs'
+import {structureSettings} from './structure.mjs'
+import {referenceSettings} from './reference.mjs'
+import {listenSettings} from './listen.mjs'
 import {docSchema,bar} from './score.mjs'
 import {gridSchema,label,tempoMapSchema} from './grid.mjs'
 import pkg from './package.json' with {type:'json'}
@@ -41,30 +46,40 @@ const desktopSettings={
 }
 const renderSettings={ref,track:track.describe('Optional solo track for preview only'),mode,cache,dryRun:write.dryRun,...desktopSettings}
 const jobId=z.string().uuid()
-const bars={startBar:z.int().positive(),count:z.int().min(1).max(16).default(1),preRollBars:z.int().min(0).max(4)}
-const auditionSettings={startBar:bars.startBar.default(1),count:bars.count,preRollBars:bars.preRollBars.default(1),
+const visit={occurrence:z.int().positive().optional(),playbackBar:z.int().positive().optional()}
+const referencePolicy=z.enum(['reject','rebuild','preserve','detach']).default('reject')
+const previewWrite={...write,dryRun:z.boolean().default(true)}
+const bars={...visit,startBar:z.int().positive().optional(),count:z.int().min(1).max(16).default(1),preRollBars:z.int().min(0).max(4)}
+const auditionSettings={...visit,startBar:bars.startBar.default(1),count:bars.count,preRollBars:bars.preRollBars.default(1),
+  timeBasis:z.literal('score').optional().describe('Score tempo only. Sync points can locate reference audio but never stretch or mix it into excerpts.'),
   ranges:z.array(z.strictObject({...bars,preRollBars:bars.preRollBars.optional()})).min(1).max(8).optional()
     .describe('Overrides startBar/count, in range then ref order. Max 16 pairs and 24 tracks per GP8 batch.'),
   track:track.describe('1-based solo track in either mode'),mode,cache,audio,dryRun:write.dryRun,...desktopSettings}
 const mixEdit=z.strictObject({track:z.int().positive(),volume:level,pan:level,effects:z.array(effect).min(1).max(64).optional()})
-const evidence={left:wavSide,right:wavSide,durationMs:z.int().min(100).max(30000).default(4000),
+const evidence={...visit,left:wavSide,right:wavSide,durationMs:z.int().min(100).max(30000).default(4000),
   scoreStartMs:z.int().nonnegative().optional(),minHz:z.number().min(40).max(1000).default(55),
   maxHz:z.number().min(100).max(3200).default(1800),hopMs:z.int().min(10).max(50).default(20)}
 const reviewSettings={ref,track,startBar:z.int().positive().default(1),endBar:z.int().positive().optional(),
   scaleMm:z.number().min(250).max(1200).default(648),limit:z.int().min(1).max(250).default(100)}
 const operations={
+  gp_instruments:['Look up instrument templates, tuning and verification status before adding a track.',instrumentSettings,true],
+  gp_write_voice:['Write V1–V4 in a native score copy. Use draft for incomplete bars, final for validated output.',{ref,expectedSha256:expectedSha256.unwrap(),...voiceSettings,...write}],
+  gp_reference:['Link one inbox WAV by digest, map score and recording time, or listen by bar. Changes need expectedSha256 and create a version.',{ref,expectedSha256,...referenceSettings,...write}],
+  gp_structure:['Preview bar, track and tempo changes with mappings and losses. Use dryRun=false to write a new version.',{ref,expectedSha256:expectedSha256.unwrap(),...structureSettings,...previewWrite}],
+  gp_backing:['Inspect native GP8 audio, embed a verified linked reference, or detach a native asset in a copy. Preview by default.',{ref,action:z.enum(['inspect','embed','detach']).default('inspect'),expectedSha256,...previewWrite}],
+  gp_compact:['Measure GPIF reachability. Optionally compact only definitions orphaned by the supplied patch or the latest verified edit.',{ref,edits:edits.optional(),expectedSha256,referencePolicy,...previewWrite}],
   gp_playability:['Review fretted tracks for chord span, fast position shifts, repeated attacks and string skips. Physical travel is an estimate. Returns possible same-pitch fingerings without editing.',reviewSettings,true],
   gp_audit:['Read-only score review by severity. Optional compareTo checks GP8 layout, RSE and other tracks. renderFile verifies an exact full WAV. evidence compares supplied audio from startBar or scoreStartMs. Missing evidence is reported.',{
     ...reviewSettings,compareTo:ref.optional(),renderFile:wavFile.optional(),evidence:z.strictObject(evidence).optional(),
     checks:z.array(z.enum(['structure','rhythm','playability','techniques','integrity','pitchEvidence','renderConsistency'])).min(1).max(7).optional()
   },true],
-  gp_audio_compare:['Compare two supplied PCM WAV windows at independent offsets. Reports confidence, energy rises, short-time spectral peaks, monophonic pitch curves and review regions. Optional ref maps ms to linear score bars from startBar or scoreStartMs. No source separation.',{
+  gp_audio_compare:['Compare two supplied PCM WAV windows. Optional ref maps time to playback bars. Specify occurrence for repeated bars. Reports pitch evidence and review regions without source separation.',{
     ...evidence,ref:ref.optional(),startBar:z.int().positive().optional()
   },true],
-  gp_patch:['Patch a native .gp copy by position. Other tracks and GP8 layout stay intact. Ordered edits, high string is 1. Preserve voice duration. Prefer expectedSha256 from gp_inspect and dryRun first.',{ref,expectedSha256,edits,...write}],
+  gp_patch:['Patch a native .gp copy by position. Ordered edits, high string is 1. Preserve voice duration. Check stringCollisions for overlapping voices. Prefer expectedSha256 and dryRun first.',{ref,expectedSha256,edits,compact:z.boolean().default(false),referencePolicy,...write}],
   gp_variation_test:['A/B up to four named in-memory patch or mixer variants. Omit edits/mix for the control. Same batch limits as gp_audition. No score copies published.',{
-    ref,expectedSha256,references:z.array(wavSide).min(1).max(8).optional()
-      .describe('Optional aligned WAV per range to rank confident monophonic pitch differences in cents.'),
+    ref,expectedSha256,rankReference:z.boolean().optional(),references:z.array(wavSide).min(1).max(8).optional()
+      .describe('Optional manually aligned WAV per range. Rank equal-duration candidates by confident monophonic pitch differences in cents.'),
     variants:z.array(z.strictObject({name:label,edits:edits.optional(),mix:z.array(mixEdit).min(1).max(64).optional()})).min(1).max(4),...auditionSettings
   }],
   gp_render_start:['Queue one full render and return a session job ID. Poll gp_render_status and gp_render_result.',renderSettings],
@@ -75,21 +90,21 @@ const operations={
     jobId,action:z.enum(['inspect','collect_diagnostics','resume','retry_format','cancel_export','close_clean_copy']).default('inspect'),
     dryRun:write.dryRun,...desktopSettings
   }],
-  gp_audition:['Listen by 1-based bars. Group 1-4 .gp variants for one GP8 desktop export on cache misses, with separate audio and timing/level comparisons. Default preview is offline SF2. GP8 misses need a closed app. Linear scores, 10s per take, limited effect history. For final tone check use gp_render.',{
+  gp_audition:['Listen by 1-based bars. For simple repeats choose occurrence or playbackBar. Group 1-4 .gp variants in a GP8 export. Default preview is offline SF2. GP8 misses need a closed app. Max 10s per take. Use gp_render for final tone.',{
     refs:z.array(ref).min(1).max(4),...auditionSettings
   }],
   gp_ab_compare:['Compare two WAV windows at independent offsets, e.g. inbox reference and output render. Returns audio in A/B order, RMS, peaks, near clipping and relative energy rise delays. Never renders or launches GP8.',{
     left:wavSide,right:wavSide,durationMs:z.int().min(50).max(10000).default(4000),audio
   },true],
   gp_listen:['Return a PCM16 WAV excerpt as MCP audio plus level and timing measurements. Use basename from gp_render with folder=output, or an inbox WAV. Requires an audio-aware host.',{
-    file:wavFile,folder:z.enum(['inbox','output']).default('output'),
+    ...listenSettings,file:wavFile,folder:z.enum(['inbox','output']).default('output'),
     startMs:z.int().nonnegative().default(0),durationMs:z.int().min(50).max(10000).default(4000)
-  },true],
+  }],
   gp_render:['Full WAV with verified cache. Preview uses alphaTab SF2. Explicit gp8 misses launch GP8 on a temp .gp copy via Windows UI. Close GP8 for fresh exports. Use gp_audition for bars or multiple versions and gp_listen for saved WAVs.',renderSettings],
   gp_mix:['Read .gp mix and RSE chains before editing. Copy E56 levels (fractional 0-16, center 8) or existing effect parameters. Supply 1-based track, sound and effect, matching id and complete normalized vector. No bar editing on copy.',{
     ref,edits:z.array(mixEdit).max(64).default([]),...write
   }],
-  gp_history:['Find previous exports by title and time, with parent revision and bar edit support.',{offset:z.int().nonnegative().default(0),limit:z.int().min(1).max(30).default(10)},true],
+  gp_history:['Find exports by title and time, with parent revision, canRevise and canPatch. A null capability is unverified.',{offset:z.int().nonnegative().default(0),limit:z.int().min(1).max(30).default(10)},true],
   gp_audio_cues:['Check a supplied WAV in inbox for energy rises and clipping. Returns absolute ms for alignment, not pitches. Reads a window from a RIFF file up to 4 GiB.',{
     file:wavFile,startMs:z.int().nonnegative().default(0),
     durationMs:z.int().min(50).max(120000).default(30000),minGapMs:z.int().min(20).max(2000).default(60),riseDb:z.number().min(1).max(40).default(7)
@@ -101,7 +116,7 @@ const operations={
   gp_build:['Encode supplied notation as a verified GP file. Equal bar counts, one voice per track. Example silent 4/4 bar ":1 r".', {score:docSchema,...write}],
   gp_revise:['Replace consecutive bars on a gp_build/gp_transcribe revision. All indices 1-based. Returns a new id. No in-place writes.',{
     id,edits:z.array(z.strictObject({track:z.int().positive(),start:z.int().positive(),bars:z.array(bar).min(1).max(512)})).max(128).default([]),
-    title:label.optional(),bpm:z.int().min(20).max(300).optional(),tempoMap:tempoMapSchema.optional(),...write}],
+    referencePolicy,title:label.optional(),bpm:z.int().min(20).max(300).optional(),tempoMap:tempoMapSchema.optional(),...write}],
   gp_tags:['Read .gp credits and header when given ref only. Copy with fields such as title, subtitle, music, artist, tabber or track1 and/or GP8 header templates, e.g. artist:{text:"%ARTIST%",align:"center",visible:true}. No bar editing on copy.',{
     ref,fields:z.record(fieldName,tagText).optional(),header:z.record(headerName,headerLine).optional(),...write}],
   gp_open:['Open a verified output UUID in the Windows desktop app. Reports title match separately from launch.',{ref:id}]

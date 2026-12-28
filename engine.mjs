@@ -1,5 +1,12 @@
 import {sweep,policy} from './cleanup.mjs'
 import {compareFiles} from './audio-compare.mjs'
+import {writeVoice} from './voice-write.mjs'
+import {editStructure} from './structure.mjs'
+import {instruments} from './instruments.mjs'
+import {reference,inheritReference} from './reference.mjs'
+import {listenWav} from './listen.mjs'
+import {backing} from './backing.mjs'
+import {compact} from './compact.mjs'
 import {review,compareArchive} from './review.mjs'
 import {differences} from './techniques.mjs'
 import {patchScore,variants} from './patch.mjs'
@@ -36,7 +43,8 @@ function read(root,name,max=limit){
 function gpif(bytes,changes={}){
   const result=spawnSync(python,['-I','-B','-c',
     'import sys,runpy;sys.path.insert(0,sys.argv[1]);runpy.run_module("gpif",run_name="__main__")',import.meta.dirname],{
-    input:Buffer.concat([Buffer.from(JSON.stringify(changes)+'\n'),bytes]),windowsHide:true,timeout:8000,maxBuffer:limit})
+    input:Buffer.concat([Buffer.from(JSON.stringify(changes)+'\n'),bytes]),windowsHide:true,timeout:changes.compaction?20000:8000,
+    maxBuffer:changes.structure||changes.compaction||changes.backing?limit+1024**2:limit})
   if(result.error) throw result.error
   if(result.status!==0) throw Error('GPIF: '+result.stderr.toString().slice(0,240))
   return result.stdout
@@ -45,7 +53,7 @@ function loadGp(bytes){
   const view=gpif(bytes,{importView:true})
   return load(view.length===2?bytes:view)
 }
-export function source(ref){
+export function source(ref,raw=false){
   const internal=/^[0-9a-f-]{36}$/.test(ref)
   const file=internal?ref+'.gp':ref
   const root=internal?output:inbox
@@ -53,9 +61,17 @@ export function source(ref){
   const bytes=read(root,file)
   const native=/\.gp$/i.test(file)
   if(!native&&bytes[0]===80 && bytes[1]===75) throw Error('ZIP imports require .gp')
-  if(internal && JSON.parse(read(root,ref+'.json')).sha256!==hash(bytes))
+  const manifest=internal?JSON.parse(read(root,ref+'.json')):undefined
+  if(internal && manifest.sha256!==hash(bytes))
     throw Error('GP changed outside MCP. Place the edited file in inbox under a new name.')
-  return {bytes,score:native?loadGp(bytes):load(bytes),path:path.join(root,file)}
+  return {bytes,score:raw?undefined:native?loadGp(bytes):load(bytes),path:path.join(root,file),manifest,doc:manifest?.doc,reference:manifest?.reference}
+}
+function saveDerived(src,result,a,meta={}){
+  const originalSha256=hash(src.bytes)
+  if(a.expectedSha256 && originalSha256!==a.expectedSha256) throw Error('expectedSha256 mismatch')
+  if(meta.reference===undefined&&src.reference)
+    meta.reference=inheritReference(src.reference,result.score,result.bytes,io,a.referencePolicy)
+  return save(result,a,{origin:src.manifest?.origin,parent:a.ref??a.id,originalSha256,...meta})
 }
 async function save(result,args,meta){
   const {score,bytes,doc,tex,warnings=[]}=result
@@ -102,17 +118,36 @@ export async function run(name,a,proof){
   if(name==='gp_status'){
     const jobs=listJobs(base)
     return {version:pkg.version,workspace,dataRoot:base,workspaceOrigin:origin,
-    cleanup:policy,jobs,desktop:{...desktopProbe(findExecutable(),jobs),policy:modePolicy()},audition:{maxTakes:4,maxRanges:8,maxPairs:16,maxClipMs:10000,cache:'reuse',nativeBatch:true},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
+    cleanup:policy,jobs,desktop:{...desktopProbe(findExecutable(),jobs),policy:modePolicy(),closeExportFolder:process.env.GP8_CLOSE_EXPORT_FOLDER!=='0'},
+    audition:{maxTakes:4,maxRanges:8,maxPairs:16,maxClipMs:10000,cache:'reuse',nativeBatch:true,timeBasis:'score'},exe:findExecutable()??null,inbox,output,transport:'stdio',node:process.version,
     python:spawnSync(python,['-I','-B','--version'],{windowsHide:true,timeout:3000}).stdout?.toString().trim()||null}
   }
   if(name==='gp_history'){
     const files=fs.readdirSync(output).filter(f=>/^[0-9a-f-]{36}\.json$/.test(f))
       .map(f=>({f,ms:fs.lstatSync(path.join(output,f)).mtimeMs})).sort((a,b)=>b.ms-a.ms)
+    // Match saved GP bytes to their validated export without inflating every
+    // archive on a listing. Bound digest I/O even on a page of large scores.
+    let budget=32*1024**2
+    function capabilities({id,doc,sha256},f){
+      const unknown=capabilityReason=>({canRevise:doc?null:false,canPatch:null,capabilityReason})
+      if(typeof id!=='string'||id+'.json'!==f||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))
+        return unknown('invalid-manifest')
+      try{
+        const name=id+'.gp'
+        if(fs.lstatSync(path.join(output,name)).size>budget) return unknown('page-byte-limit')
+        const bytes=read(output,name,Math.min(limit,budget))
+        budget-=bytes.length
+        if(hash(bytes)!==sha256) return {canRevise:false,canPatch:false,capabilityReason:'sha256-mismatch'}
+        return {canRevise:!!doc,canPatch:true,sha256}
+      }catch{return unknown('score-unavailable')}
+    }
     const recent=files.slice(a.offset,a.offset+a.limit).map(({f,ms})=>{
       try{
-        const {id,summary,parent,doc}=JSON.parse(read(output,f))
-        return {id,title:summary.title,bars:summary.bars,trackCount:summary.tracks.length,parent,editable:!!doc,modified:new Date(ms).toISOString()}
-      }catch{return {file:f,unreadable:true}}
+        const manifest=JSON.parse(read(output,f))
+        const {id,summary,parent,doc}=manifest
+        return {id,title:summary.title,bars:summary.bars,trackCount:summary.tracks.length,parent,
+          editable:!!doc,...capabilities(manifest,f),modified:new Date(ms).toISOString()}
+      }catch{return {file:f,unreadable:true,canRevise:null,canPatch:null,capabilityReason:'manifest-unavailable'}}
     })
     return {total:files.length,recent}
   }
@@ -147,13 +182,12 @@ export async function run(name,a,proof){
         pitches:[...e.pitches].sort((x,y)=>x-y),brush:e.brush}))
       if(!isDeepStrictEqual(found,expected)) throw Error('Transcription mismatch after GP export on track '+(i+1))
     }
-    return save(r,a,{qa,timestamps:a.input})
+    return save(r,a,{origin:'compiled-v1',qa,timestamps:a.input})
   }
-  if(name==='gp_build') return save(compile(a.score),a,{})
+  if(name==='gp_build') return save(compile(a.score),a,{origin:'compiled-v1'})
   if(name==='gp_revise'){
-    const parent=JSON.parse(read(output,a.id+'.json'))
+    const src=source(a.id),parent=src.manifest
     if(!parent.doc) throw Error('Only build/transcribe revisions support bar editing')
-    if(hash(read(output,a.id+'.gp'))!==parent.sha256) throw Error('GP changed outside MCP. Place the edited file in inbox under a new name.')
     const doc=docSchema.parse(parent.doc)
     const seen=new Set()
     for(const c of a.edits){
@@ -170,20 +204,51 @@ export async function run(name,a,proof){
     if(a.tempoMap!==undefined) doc.tempoMap=a.tempoMap
     if(a.title) doc.title=a.title
     if(!seen.size && !a.bpm && !a.title && a.tempoMap===undefined) throw Error('No changes requested')
-    return save(compile(doc),a,{parent:a.id,edited:[...seen]})
+    return saveDerived(src,compile(doc),a,{origin:'compiled-v1',edited:[...seen]})
   }
   if(name==='gp_listen'){
-    return {file:a.file,clipBits:16,...analyzeFile(wavPath(a,io),a,true)}
+    return listenWav(wavPath(a,io),a,io)
   }
-  if(name==='gp_audio_compare') return compareFiles(a,io,a.ref?source(a.ref).score:null)
+  if(name==='gp_audio_compare') return compareFiles(a,io,a.ref?source(a.ref):null)
+  if(name==='gp_instruments') return instruments(a)
   if(name==='gp_ab_compare') return compareAudio(a,io)
   if(name==='gp_audition') return audition(a,io)
-  const src=source(a.ref)
+  const src=source(a.ref,name==='gp_compact'&&!a.edits)
+  if(name==='gp_compact'||name==='gp_patch'&&a.compact){
+    const edit=a.edits?patchScore(src,a,io):null
+    const {candidate,compaction}=compact(src,edit,a,io)
+    if(!candidate) return {sha256:hash(src.bytes),compaction}
+    const {removed,candidateBytes,after,compacted,reasons}=compaction
+    const saved=await saveDerived(src,candidate,a,{patch:a.edits,
+      compaction:{removed,candidateBytes,xmlBytes:after.xmlBytes,outputXmlBytes:compacted?.xmlBytes,reasons}})
+    return {...saved,...edit?.changes,originalSha256:hash(src.bytes),compaction}
+  }
+  if(name==='gp_backing'){
+    const edit=backing(src,a,io)
+    if(!edit.bytes) return edit.result
+    const meta={backingAction:a.action,reference:a.action==='embed'?null:undefined}
+    return {...await saveDerived(src,edit,a,meta),...edit.result}
+  }
+  if(name==='gp_reference'){
+    if(!src.path.toLowerCase().endsWith('.gp')) throw Error('Reference requires native .gp')
+    if(!['query','listen'].includes(a.action)&&a.expectedSha256!==hash(src.bytes)) throw Error('Matching expectedSha256 required to change a reference')
+    const {result,update}=reference(src,a,io)
+    if(update===undefined) return result
+    return {...await saveDerived(src,src,a,{reference:update,referenceAction:a.action}),...result}
+  }
+  if(name==='gp_write_voice'||name==='gp_structure'){
+    if(hash(src.bytes)!==a.expectedSha256) throw Error('expectedSha256 mismatch')
+    const structural=name==='gp_structure'
+    const edited=structural?editStructure(src,a,io):writeVoice(src,a,io)
+    const meta=structural?{structure:a.operations,reference:edited.reference,referencePolicy:a.referencePolicy}
+      :{voiceMode:a.mode,voiceEdits:a.parts}
+    return {...await saveDerived(src,edited,a,meta),...edited.changes}
+  }
   if(name==='gp_audit'||name==='gp_playability') return review(src,a,io,name==='gp_playability')
   if(name==='gp_render') return renderScore(src,a,io)
   if(name==='gp_patch'){
     const {score,bytes,changes}=patchScore(src,a,io)
-    return {...await save({score,bytes},a,{parent:a.ref,originalSha256:changes.originalSha256,patch:a.edits}),...changes}
+    return {...await saveDerived(src,{score,bytes},a,{patch:a.edits}),...changes}
   }
   if(name==='gp_variation_test') return variants(src,a,io)
   if(name==='gp_mix'){
@@ -207,7 +272,7 @@ export async function run(name,a,proof){
     if(!isDeepStrictEqual(summary(src.score),summary(score)) ||
        !isDeepStrictEqual(detail(src.score,1,src.score.masterBars.length),detail(score,1,score.masterBars.length)))
       throw Error('Unexpected notation changes')
-    return {...await save({score,bytes},a,{parent:a.ref,originalSha256:hash(src.bytes),mixEdits:a.edits}),mix}
+    return {...await saveDerived(src,{score,bytes},a,{mixEdits:a.edits}),mix}
   }
   if(name==='gp_open') return {file:src.path,desktop:await openDesktop(src.path)}
   if(name==='gp_inspect'){
@@ -254,7 +319,7 @@ export async function run(name,a,proof){
     for(const [key,line] of Object.entries(a.header??{})) for(const [k,v] of Object.entries(line))
       if(tags.header?.[key]?.[k]!==v) throw Error('Header '+key+' did not survive round trip')
     if(!isDeepStrictEqual(detail(src.score,1,src.score.masterBars.length),detail(score,1,score.masterBars.length))) throw Error('Unexpected note changes')
-    return {...await save({score,bytes},a,{parent:a.ref,originalSha256:hash(src.bytes),changes}),tags}
+    return {...await saveDerived(src,{score,bytes},a,{changes}),tags}
   }
   throw Error('Unknown operation')
 }

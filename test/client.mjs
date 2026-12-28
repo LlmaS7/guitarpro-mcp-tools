@@ -15,7 +15,8 @@ if(process.argv[1]===path.join(import.meta.dirname,'client.mjs')){
   const {c,call}=await connect(process.argv.slice(2).find(a=>!a.startsWith('--'))||process.env.GP8_HOME)
   try{
     const tools=(await c.listTools()).tools
-    for(const name of ['gp_build','gp_render_start','gp_recover','gp_audition','gp_audio_compare','gp_patch','gp_audit','gp_playability','gp_variation_test']){
+    for(const name of ['gp_build','gp_render_start','gp_recover','gp_audition','gp_audio_compare','gp_patch','gp_audit','gp_playability','gp_variation_test',
+      'gp_instruments','gp_structure','gp_reference','gp_backing','gp_write_voice','gp_compact']){
       if(!tools.some(t=>t.name===name)) throw Error('Missing MCP tool '+name)
     }
     const status=await call('gp_status')

@@ -29,6 +29,18 @@
 >
 > When assisting with installation, inform the user of the storage considerations and recommendations above. A one-time reminder during setup is sufficient.
 
+## 2.0.0 更新
+
+本版新增 6 个工具，共 31 个。[查看多声部编辑和录音对齐示例](#多声部参考录音与结构)。
+
+- 用 `gp_write_voice` 在同一有弦谱表上写入最多 4 个声部，保存前检查多个声部是否同时占用同一根弦。
+- 用 `gp_reference` 关联 WAV，按反复段落的演奏遍次试听。用 `gp_backing` 在 GP8 乐谱副本中嵌入或移除录音。
+- 用 `gp_instruments` 查调弦，用 `gp_structure` 预览小节、音轨和速度改动，用 `gp_compact` 检查失去引用的 GPIF 定义。
+
+**从 1.6 升级**
+
+在没有本地改动的 `main` 分支依次运行 `git pull --ff-only`、`npm ci` 和 `npm run doctor`。重启 MCP 客户端后，调用 `gp_status` 确认版本为 `2.0.0`，并核对工作目录。新版调整了 MIDI 和 RSE 混合音轨的导出策略及缓存键，首次原生导出可能需要重新渲染，原文件保留。
+
 ## 快速开始
 
 请安装 Node.js 22+ 和 Python 3.11+，并确保命令行能找到它们。Python 只用标准库。读写谱面无需安装 Guitar Pro。直接打开桌面程序需要 Windows 和本机安装的 Guitar Pro 8。
@@ -40,7 +52,9 @@ npm ci
 npm run doctor
 ```
 
-自检会启动一个本地 stdio 客户端，列出 25 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
+自检会启动一个本地 stdio 客户端，列出 31 个工具，并在内存中导出、回读一个全休止小节。无需 HTTP 端口、API 密钥或在线模型。
+
+**可选的音频处理。** 如需保调变速或重采样，请单独安装 FFmpeg，让客户端能从 PATH 找到 `ffmpeg`，或将 `GP8_FFMPEG` 设为可执行文件的绝对路径。按原速、原采样率试听和选择声道均无需 FFmpeg。
 
 **接入客户端。** 在仓库目录运行下列命令之一，将打印出的条目合并到客户端配置中。已有 `guitarpro` 条目时请替换旧条目，避免重复注册。重启客户端后，调用 `gp_status` 查看输入和输出目录。
 
@@ -56,9 +70,11 @@ npm run doctor
 | `GP8_WORKSPACE` | 项目目录绝对路径，数据写入项目内的 `.tmp/guitarpro-mcp/`。 |
 | `GP8_HOME` | 安装目录外的完整数据路径，直接使用其中的 `inbox/` 和 `output/`。 |
 | `GP8_DESKTOP` | 默认 `unattended`，另可选 `nonIntrusive`、`interactive` 和 `offline`。 |
+| `GP8_CLOSE_EXPORT_FOLDER` | 默认开启。设为 `0` 可保留 GP8 为临时 WAV 打开的资源管理器窗口。 |
 | `GP8_EXE` | GuitarPro.exe 完整路径。未设置时检查 Program Files 和 Windows 文件关联。 |
 | `GP8_PYTHON` | Python 可执行文件。Windows 默认用 `python`，其他平台用 `python3`。 |
 | `GP8_PWSH` | 可选的 PowerShell 完整路径。先查找已安装的 PowerShell 7 和 PATH 中的 `pwsh.exe`，最后尝试 Windows PowerShell。 |
+| `GP8_FFMPEG` | 可选的 FFmpeg 可执行文件绝对路径。保调变速和重采样时使用。 |
 | `GP8_CACHE_EPOCH` | 更改这个值可让 GP8 的历史缓存失效。例如在更换音色库后设置新值并重连。 |
 
 ## 用一个静音小节试运行
@@ -86,7 +102,13 @@ npm run doctor
 | `gp_status` | 检查目录、Python 和桌面程序。 |
 | `gp_inspect` | 读取谱面概览或最多 16 小节的节拍与音符细节，可附毫秒时间。 |
 | `gp_render` | 整曲 WAV，默认复用经校验的结果。支持离线预览和 GP8 桌面导出。 |
-| `gp_listen` | 从已有 WAV 按毫秒取一段 PCM16 音频。 |
+| `gp_listen` | 从 WAV 取窗，选声道、按原调变速或只保存本地片段。 |
+| `gp_write_voice` | 在有弦谱表上创建、续写、替换和清空 V1–V4，检查草稿和完成稿。 |
+| `gp_reference` | 关联外置 WAV，按谱面位置或录音时间双向查询、按遍次取窗。 |
+| `gp_backing` | 检查、封装或拆除 GP8 原生录音。 |
+| `gp_structure` | 预演增删小节或音轨、调整速度，显示编号映射及内容损失。 |
+| `gp_instruments` | 按名称或 ID 分页查乐器、调弦、预览与实机验证状态。 |
+| `gp_compact` | 统计 GPIF 引用情况，可选清除一次编辑刚失去引用的定义。 |
 | `gp_audition` | 按小节试听或独奏，合并最多 4 个版本做一次 GP8 导出。 |
 | `gp_ab_compare` | 对比两段 WAV，返回音频、电平和起音候选时间差。 |
 | `gp_mix` | 读取音色和 RSE 效果链，调整音量、声像或已有的效果器参数并另存。 |
@@ -105,7 +127,7 @@ npm run doctor
 | `gp_render_start`、`gp_render_status`、`gp_render_result`、`gp_render_cancel` | 提交、跟踪、读取和取消渲染。 |
 | `gp_recover` | 检查或安全处理当前会话保留的窗口。 |
 
-## 1.6 工作目录和清理
+## 2.0 工作目录和清理
 
 重连 MCP 后，先运行 `gp_status`。检查 `version`、`workspace`、`workspaceOrigin`、`inbox` 和 `output`。服务按下面的顺序定位工作区。
 
@@ -119,7 +141,9 @@ npm run doctor
 
 每次导出核对谱面哈希、窗口状态和 WAV，切片或发布成功、确认测试窗口已关闭后立即释放专用任务文件。遇到用户修改、进程身份不明、内容不完整、额外文件、链接或窗口未关闭，保留现场供检查。`gp_status.jobs` 可查路径。
 
-自动回收只针对 1.6 新建且校验通过的短试听缓存。运行新的制谱、修谱、转写或渲染任务时触发，默认保留 24 小时，超过 256 MiB 优先回收旧片段。刷新后被替代的缓存也会回收。最近 15 分钟内生成的片段受保护。只读、预检和仅查缓存的请求不回收。输入、谱面版本和完整导出不参与自动过期。需要永久保留的短片段请另存。
+原生导出进程使用本次任务的 `gp-temp` 目录。若 GP8 留下 `guitarpro8-XXXXXX/tmp.raw`，仅在其浮点采样与已验证的 16 位 PCM WAV 逐样本相符（允许量化误差）时回收。出现多个目录、其他格式或无法核实的内容时保留整个任务。不会扫描或清理系统临时目录。
+
+自动回收只针对带有临时标记且校验通过的短试听缓存。运行新的制谱、修谱、转写或渲染任务时触发，默认保留 24 小时，超过 256 MiB 优先回收旧片段。刷新后被替代的缓存也会回收。最近 15 分钟内生成的片段受保护。只读、预检和仅查缓存的请求不回收。输入、谱面版本和完整导出不参与自动过期。需要永久保留的短片段请另存。
 
 ### Codex 会话存储
 
@@ -135,7 +159,29 @@ Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本�
 
 目录联接只用于迁移 Codex 会话。请为 Guitar Pro MCP 选择真实目录，服务会拒绝数据路径中的目录联接和符号链接。
 
+## 多声部、参考录音与结构
+
+先用 `gp_inspect` 获取当前 `sha256`，并将它填入 `expectedSha256`。每次保存都返回新的 `id`，下一次操作请沿用新版 ID 和摘要。外置关联只改变清单时，乐谱的摘要可以相同。以下是给已有完整 4/4 小节增加第二声部的 `gp_write_voice` 预演。
+
+```json
+{"ref":"take.gp","expectedSha256":"<sha256>","dryRun":true,"mode":"final","parts":[{"op":"create","track":1,"bar":1,"voice":2,"beats":[{"ticks":3840,"notes":[{"string":6,"fret":3}]}]}]}
+```
+
+- 一批内同一轨、谱表、小节和声部只能出现一次。可选 `create`、`append`、`replace` 或 `clear`。草稿用 `mode:"draft"` 查看已写、容量、缺拍、同弦冲突和审查项。只有 `fillRests:true` 才补休止。默认完成稿检查全曲，欠拍、连音组不完整或高严重度问题会阻止写入。暂不处理弱起、自由拍、嵌套连音和无法安全修改的跨拍连线。
+- 在 `gp_patch` 的 `setTechnique` 中可写 `slideIn:"fromBelow"`、`slideOut:"legato"`、`accent:"heavy"`、`staccato:true` 或 `bend:{"mid":2,"midPercent":33,"holdPercent":66,"to":0}`。弯音高度以半音为单位，精度 0.5，百分比位置取最近的 1/60，正中向上。省略保留原值，`null` 单独清除，不混用同组位掩码。旧数字写法及 `setBend.points:[]` 仍有效。通过 `marks` 与 `slideFlags` 核对。转写默认高到低，显式给出调弦时可用 `tuningOrder:"lowToHigh"`，回读查看 `tuningLowToHigh`。弦 1 始终是六线谱顶行。
+- 将 WAV 放入 `inbox`，对 `gp_reference` 传入 `ref` 和摘要，再加 `{"action":"bind","file":"take.wav","offsetMs":250}` 按谱速推算。手工校准时用 `points:[{"bar":1,"occurrence":1,"timeMs":250},{"bar":1,"occurrence":2,"timeMs":4450}]` 替代偏移。新版清单只存摘要和映射。文件丢失或替换后仍可编辑纯谱。默认查询可传 `timeMs`、`scoreMs` 或小节位置，支持 `shift`、`rebuild` 和 `detach`。已校准且时间可比时，`gp_variation_test` 可用 `rankReference:true` 辅助排序。
+- 录音取窗用 `gp_reference` 的 `action:"listen"`，已有 WAV 用 `gp_listen`。可加 `{"channel":"left","speed":0.5,"sampleRate":16000,"audio":false,"saveClip":true}`。声道可选 original、left、right、mix。0.5–1.5 倍变速及 8–48 kHz 重采样依赖 FFmpeg，普通声道读取无需它。输入窗口 50–10000 ms，分别检查源时间与 `outputMs`。本地片段受临时缓存清理规则管理，`cache:"only"` 只取已保存且摘要匹配的片段。音频返回仍需宿主支持。
+- `gp_backing` 默认检查。以关联的 WAV 和首拍锚点执行 `embed`，或用 `detach` 拆除内嵌轨。保留其他位置引用的资产。原生谱上限 16 MiB，大录音保持外置。不会根据谱内原始路径访问磁盘。
+- `gp_structure` 按操作后的坐标顺序执行。例如 `operations:[{"op":"insertBars","bar":2},{"op":"addTrack","instrument":"bass"},{"op":"setTempo","bar":2,"bpm":90}]`。用 `gp_instruments` 查询 128 个 GM 程序及鼓组。实机标志只证明对应测试片段有声。检查 `mapping`、`losses` 和 `referenceImpact`。删除有内容的小节或轨道必须明确 `allowContentLoss:true`。时间线改变时须选择允许的 `referencePolicy`，可按谱速重建或先解除关联。非线性结构、未知自动化和复杂分谱轨道变更会被拒绝。
+- `gp_structure`、`gp_backing` 和 `gp_compact` 默认预演，保存时显式指定 `dryRun:false` 和摘要。`gp_compact` 可单独查看图统计，或带 `edits` 预演。也可用 `gp_patch` 加 `compact:true`。只对当前编译器生成、来源可验证的原生谱清除本次补丁或最近一次补丁新失去引用的定义。旧孤立节点、共享节点和历史版本均保留。原生音频、未知字段或不明来源会跳过压缩。关闭选项即可继续普通补丁。
+
 ## 原生谱局部编辑与审谱
+
+同一谱表相邻小节的声部槽数可以不同。读取时仅在解码副本末尾补空槽，保留 V1–V4 的实际编号。原件、哈希和原生导出的乐谱不会写入这些补位。`gp_patch` 只能编辑已有的声部。
+
+`gp_patch.stringCollisions` 对修改位置及其相邻延音做同弦重叠检查。`introduced`、`existing`、`resolved` 分别列出新增、原有和已消除的冲突，包含声部、弦品和小节内重叠的 tick 区间。每组最多列出 32 条，完整数量见 `counts`。警告不自动换弦，也不阻止另存。
+
+`gp_history.recent[]` 的 `editable` 保持旧含义。`canRevise` 表示能否用原制谱数据重编，`canPatch` 表示可否继续局部修改。核验通过时可取 `sha256` 作为下一次的 `expectedSha256`。每页最多读取 32 MiB 谱面核对摘要，未核验的能力为 `null`，原因见 `capabilityReason`。
 
 对 `.gp` 调用 `gp_inspect`，指定 `start`、`count`、`track` 和 `timing:true`。可核对声部、扫弦时长、泛音节点、按弦与理论发声音高、推弦控制点、击勾弦连接、左右手指法等。下例假定目标音确实位于一弦。真实操作建议带上读取结果中的 `sha256` 作为 `expectedSha256`。
 
@@ -164,6 +210,10 @@ Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本�
 `gp_audit` 可带 `track`、`startBar`、`endBar`、`compareTo`、`renderFile` 和 `evidence`。两版的署名、布局、音色和其他轨道会进行比较。`renderFile` 用已发布的完整 WAV 文件名，核对音频与谱面哈希。`evidence` 接收两个 WAV 窗口，比较的是这两个窗口，需先确定时间对齐。缺少依据的项目列在 `unchecked` 中。
 
 ## 多区间试听与异步导出
+
+带外置或内嵌录音的谱可按谱面速度试听。普通反复用 `startBar` 和 `occurrence` 指定遍次，或直接指定 `playbackBar`。位置从 1 开始。`gp_audition` 和 `gp_variation_test` 只支持 `timeBasis:"score"`。返回片段含谱面起点、时长及参考窗。锚点之间按拍长插值，范围外标为未知。试听副本不会混入或拉伸原录音。嵌套反复、不同结尾、跳转、渐速和自由拍等无法可靠展开时会返回原因。
+
+带录音的谱使用独立的片段缓存，跳过整曲缓存，每次根据当前谱重新读取同步点。比较排名只接受等长候选和已手动对齐的参考 WAV。以上剥离录音的处理只用于片段试听。
 
 `gp_audition` 可传 `ranges:[{"startBar":1,"count":1},{"startBar":5,"count":2}]`，优先于顶层起止参数。最多 8 段、4 个版本、16 种组合。结果先按区间再按版本排序，每段只和该段第一版比较。每段最长 10 秒，内嵌音频合计最长 40 秒。原生合并导出的上下文与间隔合计不超过 180 秒、24 轨。
 
@@ -198,7 +248,7 @@ Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本�
 - `bpm` 设置首小节的速度。`tempoMap` 按小节号严格递增，最早从第 2 小节开始，速度以四分音符为单位，支持 20–300 的整数。末尾留白请指定 `bars`。转写按每段速度换算起止和误差，小节边界保留完整精度。`qa.stepMs` 表示首段网格时长。
 - `gp_build` 在 `score` 内使用相同的速度表。`gp_revise` 省略速度表时会沿用原表，传入新数组会替换原表，传 `[]` 清空。使用速度表时请勿在小节里另写变速指令。
 - 和弦事件可用 `brush.direction` 指定 `down` 下扫或 `up` 上扫。每四分音符 960 ticks，扫弦时长须短于首次发音所在的记谱时值。指法搜索优先考虑相邻弦，仍需跳弦时会提示复核。用 alphaTex 制谱时，在和弦后加 `{bd 60}` 或 `{bu 60}`。
-- 给 `gp_inspect` 传入 `{"ref":"take.gp","start":2,"count":1,"timing":true}` 可核对小节和每拍起止时间。与录音比较时加上 `originMs`。时间按 `gp_audition` 的线性播放规则计算，不含效果器尾音。`gp_compare` 也会检查扫弦方向、时长和摇把曲线的变化。
+- 给 `gp_inspect` 传入 `{"ref":"take.gp","start":2,"count":1,"timing":true}` 可核对小节和每拍起止时间。与录音比较时加上 `originMs`。这里按线性时间计算，不含效果器尾音。需要定位反复段落的某一遍时，请用 `gp_reference`。`gp_compare` 也会检查扫弦方向、时长和摇把曲线的变化。
 
 ## 署名与 GP8 页眉
 
@@ -221,7 +271,7 @@ Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本�
 
 ## 快速复听与 A/B 对比
 
-升级后重连 MCP 并确认 `gp_status` 返回 1.6.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
+升级后重连 MCP 并确认 `gp_status` 返回 2.0.0。已保存版本可用 UUID，输入目录中的谱子用文件名。下面的参数传给 `gp_audition`。
 
 ```json
 {"refs":["a.gp","b.gp"],"startBar":11,"count":2,"mode":"gp8"}
@@ -229,7 +279,7 @@ Codex 可能把工具返回的 WAV 片段、截图和频谱图直接存进[本�
 
 - 改音符和检查节奏时用默认的 `preview`。核对原生音色时用 `gp8`。可加 `"track":1` 独奏第一轨。客户端按输入顺序收到 1–4 段音频，每段最长 10 秒。`audio:false` 只返回数据。结果里 `cacheHits` 是命中的版本数，`nativeExports` 是本次实际导出次数。
 - 先查整曲和能覆盖所选小节的片段，再查带上下文的临时谱。只改别处的小节时也能复用相同片段。未命中的版本在临时谱中使用独立轨道，中间隔两秒。每段默认前置一小节并尽量多带后一小节，只返回选中部分。`preRollBars` 可设 0–4。上下文过短会影响延音和效果器尾音。
-- 适用范围为线性 .gp、单谱表轨道、小节线处的四分音符速度变化、最多 16 轨且合并后最多 24 轨，多个版本的总线效果需相同。带反复、复杂速度曲线、外部音频或不同总线效果的版本，分别调用 `gp_render` 导出整曲，再用 `gp_listen` 按时间切片。定稿也建议按此流程核对。GP8 按谱面播放设置导出，`nativeRse:null` 表示没有独立确认每轨使用的引擎。
+- 适用范围为线性或普通反复 .gp、单谱表轨道、小节线处的四分音符速度变化、最多 16 轨且合并后最多 24 轨，多个版本的总线效果需相同。带复杂反复、复杂速度曲线或不同总线效果的版本，分别调用 `gp_render` 导出整曲，再用 `gp_listen` 按时间切片。定稿也建议按此流程核对。GP8 按谱面播放设置导出，`nativeRse:null` 表示没有独立确认每轨使用的引擎。
 - `gp_render` 和 `gp_audition` 默认 `cache:"reuse"`。可用 `cache:"only"` 禁止重新渲染，或用 `cache:"refresh"` 强制重做本次请求。缓存指向 `output/` 中的 WAV，命中前核对 SHA-256。更换音源或全局设置后可更新 `GP8_CACHE_EPOCH`。缓存不会自动删除历史 WAV。预检 `dryRun:true` 不启动 GP8，也不落盘音频。
 - 只有实际需要原生导出时才需先保存并关闭 GP8。服务在本机用临时副本操作 GP8 导出窗口，遇到已有实例时停止，不会关闭已有窗口。不录制系统声音。离线预览和命中缓存时可保持 GP8 打开。
 - 默认假设用户放开键鼠，不等待空闲，也不会锁住键鼠。GP8 打开时可能取得焦点。MCP 核实临时谱、进程、窗口和对话框，读取到 WAV 后才允许提交。需要等待空闲时选 `nonIntrusive`，可用 `GP8_IDLE_WAIT_MS` 限制等待时间。
@@ -266,13 +316,17 @@ npm run cache -- --apply take.gp
 
 ## 试听 GP8 原生导出
 
+GP8 导出到独立临时任务目录时，资源管理器可能短暂弹出。控制器只尝试关闭保存前不存在、路径完全匹配、已核实为单标签的独立窗口。已有窗口、多标签页、多个候选或识别超时均跳过。在 `nonIntrusive` 和 `interactive` 下，检测到期间有用户输入也跳过。无需常驻程序，不改变 GP8 的勾选项。可在 `gp_status.desktop.closeExportFolder` 查看开关，在本次桌面导出的 `controller.exportFolder` 查看结果。`closed` 表示已确认关闭，其他状态不保证已关窗。关窗失败不影响 WAV 校验和返回。
+
 1. 在 Windows 上将可信乐谱放入 `inbox/band.gp`。首次导出前请保存工作并关闭 GP8，推荐使用 PowerShell 7。
 2. 调用 `gp_render`，传入 `{"ref":"band.gp","mode":"gp8"}`。缓存未命中时，工具会用 GP8 打开临时副本并操作导出窗口。请保持桌面解锁，避免遮挡窗口。建议将客户端超时设为 120 秒。`gp_render` 的桌面模式只支持整首 .gp 乐谱。`dryRun:true` 仅检查乐谱和 GP8 程序，不打开窗口。
 3. 从返回路径中取出文件名，调用 `gp_listen`，例如 `{"file":"<uuid>.gp8.wav","startMs":2000,"durationMs":4000}`。也可传入离线试听的文件名，或用 `{"folder":"inbox","file":"take.wav"}` 读取自己的录音。
 
-选中的音频会以 PCM16 连同测量结果发送给宿主，请使用支持音频的客户端。默认截取 4 秒，每次可取 50–10000 毫秒，PCM 数据上限为 2,205,000 字节。高采样率录音请缩短片段。输入 WAV 最大为 128 MiB。
+`gp_listen` 默认向宿主发送 PCM16 音频和测量结果。普通 RIFF WAV 最大支持 4 GiB，每次截取 50–10,000 毫秒，默认 4 秒。直接返回的 PCM 数据上限为 2,205,000 字节。超出时可缩短片段，或设置 `"audio": false` 和 `"saveClip": true` 将片段保存在本地。原生导出和完整缓存校验另有 128 MiB 的限制。
 
-桌面导出为实验功能，已在简体中文版 GP8 实测，也支持识别英文菜单。界面变化或焦点切换可能导致导出中断。重试前请关闭选区导出、分轨导出、倒计时和节拍器。GP8 对纯 MIDI 谱可能禁用音频菜单，这时只在临时副本中请求 RSE，返回 `rseCopy` 和 `renderInputSha256`，源文件保持不变。`nativeRse: null` 表示工具没有独立确认音源。导出失败会直接报错，不会切换到 SF2。
+桌面导出为实验功能，已在简体中文版 GP8 实测，也支持识别英文菜单。界面变化或焦点切换可能导致导出中断。重试前请关闭选区导出、分轨导出、倒计时和节拍器。
+
+GP8 可能禁用纯 MIDI 谱的音频菜单，也可能在 MIDI 和 RSE 混合导出时漏掉 MIDI 轨。当每轨的音频引擎标记都明确为 MIDI 或 RSE 时，控制器仅在临时副本中把 MIDI 轨切到 RSE，保留已有 RSE 轨、静音和独奏设置。返回 `rseCopy` 和 `renderInputSha256`，源文件保持不变。旧的 GP8 原生缓存可能缺轨，新策略使用独立缓存键。旧文件保留，首次请求可能需要重渲染。`nativeRse: null` 表示工具没有独立确认音源。导出失败会直接报错，不会切换到 SF2。
 
 ## 音频转写与使用边界
 
@@ -280,7 +334,7 @@ npm run cache -- --apply take.gp
 2. 调用 `gp_transcribe`，在 `input` 内传入 `title`、`bpm` 和 `tracks`。每轨包含 `name` 和按时间排序的 `events`。每个事件使用绝对毫秒数 `startMs`、`endMs`、实际发声的 MIDI 音高数组 `pitches` 和可选置信度 `confidence`（0–1）。同起止的音合并为和弦，其他重叠声部拆轨。没有事件的空档按休止处理。
 3. 用 `originMs` 指定首小节第一拍，`grid` 选 8、16、32、64 或 `"auto"`。先设 `dryRun: true`，检查 `qa.review`、`reviewCount` 和 `maxErrorMs`。列表最多显示前 40 个待复核事件。保存前请对照录音确认不确定的音高。
 
-- 制谱和转写最多支持 8 轨、512 小节，每轨单声部，全曲固定拍号，可在小节线处变速。转写每轨最多 4096 个事件。指法算法只搜索有限候选，实际可演奏性仍需乐手判断。
+- `gp_build` 和 `gp_transcribe` 最多支持 8 轨、512 小节，每轨单声部，全曲固定拍号，可在小节线处变速。保存后可用 `gp_write_voice` 增加声部。转写每轨最多 4096 个事件。指法算法只搜索有限候选，实际可演奏性仍需乐手判断。
 - 调弦从一弦开始。转写使用夹变调夹前的空弦 MIDI 值，制谱使用音名数组，纯五线谱可填 `[]`。小节开头显式写时值，弦品用 `品号.弦号`，延音重复同一品弦并加 `{t}`。轨号和小节号从 1 开始，每四分音符 960 ticks。
 - 可读取 16 MiB 以内的 GP、GP3–5、GPX、未压缩 MusicXML 和 alphaTex。已有 GP 文件可检查、修改元数据和调整兼容的混音参数。原生 .gp 可用 `gp_patch` 局部编辑。`gp_revise` 仍要求可编辑的制谱或转写版本。复杂效果可能无法完整解析。
 - WAV 支持 PCM 16/24/32 位和 float32，分段读取普通 RIFF WAV 最大 4 GiB。原生导出和整份缓存验证仍受 128 MiB 限制。默认分析 30 秒，单次最多 120 秒，分辨率 10 ms。噪声和打击乐也可能造成能量突增。
@@ -288,6 +342,8 @@ npm run cache -- --apply take.gp
 - 适合在本地处理可信文件。客户端可能将工具结果交给模型提供商。常规任务预算 45 秒，桌面任务执行预算 190 秒，另留安全收尾时间。长任务建议使用异步工具。桌面状态 `sent_unconfirmed` 表示已发出请求，但未确认对应文件窗口。
 
 ## 开发与署名
+
+GP8 开启“导出完成后打开目录”时，可在空闲桌面运行 `npm run test:gp8 -- --rse --sync --batch --four --check-folder 1`，验证参考脉冲隔离、批量试听和关窗。若系统没有弹出独立窗口，省略 `--check-folder` 可单独验收音频。
 
 运行 `npm test` 执行单元和 stdio 集成测试。Windows 下运行 `npm run doctor -- --launch` 可保存并打开一份静音谱。实际回放和模型听辨准确率需要另外评估。
 

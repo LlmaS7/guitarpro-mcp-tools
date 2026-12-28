@@ -40,6 +40,30 @@ public static bool MatchesScore(IntPtr w,int expectedPid,string title) {
 [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long pt);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w,out int pid);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,int m,int a,int b);
+[DllImport("user32.dll")] public static extern bool IsWindow(IntPtr w);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+[DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder text,int length);
+delegate bool Visitor(IntPtr h,IntPtr unused);
+[DllImport("user32.dll")] static extern bool EnumWindows(Visitor visit,IntPtr unused);
+[DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h,Visitor visit,IntPtr unused);
+static bool HasClass(IntPtr h,string name) {
+    var text=new System.Text.StringBuilder(64);
+    return GetClassName(h,text,text.Capacity)>0 && text.ToString()==name;
+}
+// Windows 11 can pre-create hidden, unregistered Explorer frames. Track visible
+// frames (including minimized windows) and separately protect registered views.
+public static long[] FolderFrames() {
+    var frames=new System.Collections.Generic.List<long>();
+    if (!EnumWindows((w,p)=>{if(IsWindowVisible(w) && HasClass(w,"CabinetWClass")) frames.Add(w.ToInt64()); return true;},IntPtr.Zero))
+        throw new InvalidOperationException("Cannot enumerate folder frames");
+    return frames.ToArray();
+}
+public static bool SingleFolder(IntPtr h,int owner) {
+    int pid,tabs=0;
+    EnumChildWindows(h,(w,p)=>{if(HasClass(w,"ShellTabWindowClass")) tabs++; return true;},IntPtr.Zero);
+    return tabs==1 && HasClass(h,"CabinetWClass") && GetAncestor(h,2)==h &&
+        GetWindowThreadProcessId(h,out pid)!=0 && pid==owner;
+}
 [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr w,ref long pt);
 [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
 [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect r);
@@ -174,6 +198,97 @@ function Test-GPFile {
  }
 }
 
+# This guard is only armed for a controller-owned jobs/<uuid>/<uuid>.gp8.wav.
+# The target must be a new standalone frame. Never send keys or quit Explorer.
+function Start-GPFolderWatch {
+ $script:folderWatch=$null
+ $script:job.exportFolder='disabled'
+ if($env:GP8_CLOSE_EXPORT_FOLDER -eq '0'){return}
+ $script:job.exportFolder='unverified'
+ try{
+   $dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($file))
+   $id=$dir.Name
+   if($dir.Parent.Name -ine 'jobs' -or $id -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$' -or
+      $file -cne [IO.Path]::Combine($dir.FullName,"$id.gp8.wav") -or $score -cne [IO.Path]::Combine($dir.FullName,"$id.gp") -or
+      $Events -cne [IO.Path]::Combine($dir.FullName,'events.jsonl') -or !$SourceHash -or
+      ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+   $record=Get-Content -LiteralPath ([IO.Path]::Combine($dir.FullName,'session.json')) -Raw | ConvertFrom-Json
+   if($record.schema -ne 1 -or $record.id -cne $id -or $record.scoreSha256 -cne $SourceHash){return}
+   $prior=Read-GPFolder 0 '' 900
+   if($prior -isnot [hashtable]){return}
+   $script:folderWatch=@{dir=$dir.FullName;frames=$prior.frames+[GPWin]::FolderFrames();mark=$script:inputMark}
+ }catch{ return }
+}
+
+# COM/UIA can stall when Explorer is busy. The time-limited reader can only
+# inspect the candidate, even if it finishes after the controller gives up.
+function Read-GPFolder([long]$handle,[string]$dir,[int]$budget){
+ $reader=[PowerShell]::Create()
+ $null=$reader.AddScript({
+   param($handle,$dir)
+   $ErrorActionPreference='Stop'
+   $shell=New-Object -ComObject Shell.Application
+   if(!$handle){
+     $frames=@($shell.Windows() | ForEach-Object {[long]$_.HWND})
+     if(0 -in $frames){return 'unverified'}
+     return @{frames=$frames}
+   }
+   $owner=0
+   $null=[GPWin]::GetWindowThreadProcessId([IntPtr]$handle,[ref]$owner)
+   if((Get-Process -Id $owner).Path -ine (Join-Path $env:windir explorer.exe)){return 'unverified'}
+   $views=@($shell.Windows() | Where-Object {[long]$_.HWND -eq $handle})
+   if($views.Count -gt 1){return 'multipleTabs'}
+   if($views.Count -ne 1){return 'loading'}
+   $view=$views[0]
+   $current=$view.Document.Folder.Self.Path
+   if(!$current){return 'loading'}
+   if($current -ine $dir){return 'otherFolder'}
+   if(![GPWin]::SingleFolder($handle,$owner)){return 'unverifiedTabs'}
+   if([Environment]::OSVersion.Version.Build -ge 22621){
+     $frame=[Windows.Automation.AutomationElement]::FromHandle($handle)
+     $tabs=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TabItem)
+     if($frame.FindAll('Descendants',$tabs).Count -ne 1){return 'unverifiedTabs'}
+   }
+   if($view.Document.Folder.Self.Path -ine $dir -or [long]$view.HWND -ne $handle){return 'changed'}
+   return $owner
+ }).AddArgument($handle).AddArgument($dir)
+ $request=$reader.BeginInvoke()
+ if(!$request.AsyncWaitHandle.WaitOne($budget)){return 'timeout'}
+ try{
+   $result=$reader.EndInvoke($request)
+   if($reader.HadErrors -or $result.Count -ne 1){return 'unverified'}
+   return $result[0]
+ }finally{$reader.Dispose()}
+}
+function Close-GPExportFolder {
+ $watch=$script:folderWatch
+ if(!$watch){return}
+ $handle=0
+ $elapsed=[Diagnostics.Stopwatch]::StartNew()
+ do{
+   $newFrames=@([GPWin]::FolderFrames() | Where-Object {$_ -notin $watch.frames})
+   if($newFrames.Count -gt 1){return 'ambiguous'}
+   if($newFrames.Count -eq 1){
+     $handle=$newFrames[0]
+     $owner=Read-GPFolder $handle $watch.dir 1200
+     if($owner -ne 'loading'){break}
+   }
+   Start-Sleep -Milliseconds 80
+ }while($elapsed.ElapsedMilliseconds -lt 600)
+ if(!$handle){return 'notFound'}
+ if($owner -isnot [int] -or $owner -le 0){return [string]$owner}
+ $latest=@([GPWin]::FolderFrames() | Where-Object {$_ -notin $watch.frames})
+ if($latest.Count -ne 1 -or $latest[0] -ne $handle){return 'changed'}
+ if($Policy -ne 'unattended' -and $watch.mark -ne [GPWin]::InputMarker()){return 'userActivity'}
+ if(![GPWin]::SingleFolder($handle,$owner)){return 'changed'}
+ if(![GPWin]::PostMessage($handle,0x10,0,0)){return 'unconfirmed'}
+ for($i=0;$i -lt 10;$i++){
+   Start-Sleep -Milliseconds 40
+   if(![GPWin]::IsWindow($handle)){return 'closed'}
+ }
+ return 'unconfirmed'
+}
+
 function Wait-GPWav {
  $last=0
  $stable=0
@@ -202,6 +317,9 @@ function Wait-GPWav {
    if($stable -ge 2){
      Assert-GPScore $main
      Test-GPFile
+     if($script:folderWatch){
+       try{$script:job.exportFolder=Close-GPExportFolder}catch{$script:job.exportFolder='unverified'}
+     }
      if($cancelled){
        $script:job.completedWav=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
        Fail-GP 'CANCELLED' 'Export completed after cancellation. No audio published.'
@@ -461,6 +579,7 @@ function Invoke-GPDialog {
  $buf=[Text.StringBuilder]::new(1024)
  $null=[GPWin]::SendMessage($eh,13,1024,$buf)
  if($buf.ToString() -cne $file -or (Test-Path -LiteralPath $file)){throw 'Output path not confirmed'}
+ Start-GPFolderWatch
  Check-GPInput $new
  if(![GPWin]::PostMessage($bh,245,0,0)){throw 'Save failed'}
  Write-GPState 'EXPORTING'

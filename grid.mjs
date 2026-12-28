@@ -21,7 +21,8 @@ export const gridSchema=z.strictObject({
   originMs:z.int().min(-96000).default(0).describe('First bar downbeat in recording ms. Negative values allow a pickup with leading rests.'), bars:z.int().min(1).max(512).optional(),
   tracks:z.array(z.strictObject({
     name:label, program:midi.default(25), capo:z.int().min(0).max(12).default(0),
-    tuning:z.array(midi).min(1).max(8).default([64,59,55,50,45,40]).describe('Open MIDI pitches from string 1, before capo'),
+    tuning:z.array(midi).min(1).max(8).optional().describe('Open MIDI pitches before capo. Default [64,59,55,50,45,40].'),
+    tuningOrder:z.enum(['highToLow','lowToHigh']).default('highToLow').describe('Array order only. String 1 always means the top TAB line.'),
     maxFret:z.int().min(1).max(36).default(24),
     subdivisions:z.array(z.strictObject({bar:z.int().min(1).max(512),beat:z.int().min(1).max(32),division:z.literal(divisions)})).max(2048).optional()
       .describe('Auto grid overrides by 1-based quarter within bar'),
@@ -132,6 +133,11 @@ export function quantize(input){
   let bars=input.bars??1, maxErrorMs=0, reviewCount=0
   const review=[]
   const prepared=tracks.map((t,ti)=>{
+    if(t.tuningOrder==='lowToHigh'){
+      if(!t.tuning) fail('Supply tuning when using lowToHigh order')
+      t.tuning.reverse()
+    }
+    t.tuning??=[64,59,55,50,45,40]
     if(!auto&&t.subdivisions?.length) fail('Subdivision overrides require grid:auto')
     const mixed=auto?mixedClock(clock,t,ti):null
     if(mixed) subdivisions.push(...mixed.plan)

@@ -16,6 +16,9 @@ const home=path.join(root,'acceptance',randomUUID())
 safeDir(home,true)
 const {c,call}=await connect(home)
 let ok=false
+function checkFolder(controller){
+  if(process.argv.includes('--check-folder')) assert.equal(controller.exportFolder,'closed')
+}
 try{
   const status=await call('gp_status')
   console.log('Test workspace:',home)
@@ -69,6 +72,33 @@ try{
     assert.deepEqual((await call('gp_status')).jobs,[])
     assert.equal(fs.readdirSync(status.output).some(f=>f.endsWith('.wav')),false)
   }
+  if(process.argv.includes('--sync')){
+    const {execFileSync}=await import('node:child_process')
+    const rest=await call('gp_build',{score:{title:'Silent sync check',bpm:120,tracks:[{name:'Rest',bars:[':1 r',':1 r']}]}})
+    const fixture=(...args)=>execFileSync(process.env.GP8_PYTHON||'python',
+      ['-I','-B',path.join(import.meta.dirname,'sync-fixture.py'),...args],{windowsHide:true})
+    const target=path.join(status.inbox,'sync-rest.gp')
+    fixture('attach',rest.files.gp,target,'{}')
+    const before=hash(fs.readFileSync(target))
+    const pulse=analyzeWav(fixture('pulse'),{startMs:250,durationMs:2100})
+    assert.ok(pulse.peakDbFS>-1&&pulse.candidates[0].ms===1000)
+    const request={refs:['sync-rest.gp'],mode:'gp8',startBar:1,count:1,preRollBars:0,audio:false}
+    const result=await call('gp_audition',{...request,cache:'refresh'})
+    const [clip]=result.clips
+    const wav=analyzeWav(fs.readFileSync(path.join(status.output,clip.file)))
+    console.log('Sync check',JSON.stringify({reference:clip.reference,pulseDb:pulse.peakDbFS,
+      scoreMs:clip.scoreDurationMs,renderMs:wav.totalMs,peakDb:wav.peakDbFS,controller:result.controller}))
+    checkFolder(result.controller)
+    assert.equal(result.nativeExports,1)
+    assert.deepEqual(clip.reference,{status:'exact',startMs:250,endMs:2350,durationMs:2100,aligned:false,mixed:false})
+    assert.equal(clip.scoreDurationMs,2000)
+    assert.ok(Math.abs(wav.totalMs-2000)<=20)
+    assert.ok(wav.peakDbFS===null||wav.peakDbFS < -75,'unexpected audio in all-rest score')
+    assert.equal((await call('gp_audition',{...request,cache:'only'})).cacheHits,1)
+    assert.equal(hash(fs.readFileSync(target)),before)
+    assert.deepEqual((await call('gp_status')).jobs,[])
+    fs.unlinkSync(target)
+  }
   if(process.argv.includes('--batch')){
     const loc={track:1,bar:1,beat:1,string:1}
     const variants=[{name:'A'},{name:'B',edits:[{...loc,op:'replaceNote',fret:2}]},
@@ -86,6 +116,7 @@ try{
         return [s.medianMidi,s.confidence,s.peakFrequenciesHz]
       })
       console.log('Batch',n,r.clips.map(t=>[t.totalMs,t.peakDbFS]),JSON.stringify(pitches),r.controller)
+      checkFolder(r.controller)
       assert.equal(new Set(r.clips.map(t=>hash(fs.readFileSync(path.join(status.output,t.file))))).size,n)
       assert.ok(r.clips.every(t=>Math.abs(t.totalMs-2000)<=20&&t.peakDbFS!==null))
       assert.equal((await call('gp_variation_test',{...request,cache:'only'})).cacheHits,n)
@@ -108,6 +139,7 @@ try{
         const bytes=fs.readFileSync(path.join(status.inbox,'pulse.gp'))
         const info=desktopSession({exe:findExecutable(),controller:file,base:home,bytes,consume:data=>analyzeWav(data,{durationMs:10000})})
         console.log('Format check',i,info.totalMs,info.controller)
+        checkFolder(info.controller)
         assert.equal(info.controller.beforeFormat,from)
         assert.equal(info.controller.format,'WAV')
         assert.equal(info.controller.window,'closed')
@@ -123,6 +155,7 @@ try{
     assert.ok(!r.isError,r.content[0].text)
     const info=r.structuredContent
     console.log('Native export',i,info.durationMs,info.peakDbFS,info.controller)
+    checkFolder(info.controller)
     assert.ok(!info.silent&&!info.cacheHit&&!info.retainedJob)
     assert.equal(info.scoreSha256,expected)
     assert.equal(info.rseCopy,!process.argv.includes('--rse'))

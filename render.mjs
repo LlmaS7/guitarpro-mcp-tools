@@ -3,7 +3,6 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {desktopSession,hash,fault,modePolicy} from './jobs.mjs'
 import {timeline} from './timing.mjs'
-import {load} from './score.mjs'
 import {preview} from './preview.mjs'
 import {markExcerpt,retirePrevious} from './cleanup.mjs'
 import {confined} from './workspace.mjs'
@@ -11,8 +10,15 @@ import {analyzeWav} from './wav.mjs'
 import {findExecutable,desktopProbe} from './desktop.mjs'
 
 export {hash}
+// Only the recording-free input is reusable across differing sync maps.
+// Whole-score and legacy cache records do not attest to this policy.
+export function auditionKeys(r,sha,track,isolated){
+  const group=r.key(isolated?'ranges-score-v2':'ranges-v1',sha,track)
+  const kind=isolated?'excerpt-score-v2':'excerpt-v1'
+  return {group,key:(part,skip,count)=>r.key([kind,skip,count],hash(part),track)}
+}
 const wavLimit=128*1024**2
-export const renderName=/^[0-9a-f-]{36}\.(preview|gp8)\.wav$/i
+export const renderName=/^[0-9a-f-]{36}\.(preview|gp8|listen)\.wav$/i
 export function wavPath({file,folder='output'},io){
   if(folder==='output'&&!renderName.test(file)) throw Error('Expected render basename')
   return confined(folder==='inbox'?io.inbox:io.output,file)
@@ -45,7 +51,8 @@ function publishMetadata(target,value){
 export function renderer(mode,io){
   const desktop=mode==='gp8'
   const exe=desktop?findExecutable():null
-  const backend=desktop?['auto-rse-v1',stamp(exe),process.env.GP8_CACHE_EPOCH||'']:
+  // v1 could omit MIDI tracks from any mixed batch, including a cached solo cut.
+  const backend=desktop?['auto-rse-v2',stamp(exe),process.env.GP8_CACHE_EPOCH||'']:
     ['alphaTab 1.8.4',stamp(new URL('./node_modules/@coderline/alphatab/dist/soundfont/sonivox.sf2',import.meta.url))]
   const key=(kind,sha,track)=>hash(JSON.stringify(['render-v1',mode,backend,kind,sha,track??null]))
   const pointer=k=>'.gp-render-'+k+'.json'
@@ -101,8 +108,8 @@ export function renderer(mode,io){
   return {key,lookup,publish,ranges,remember,native,exe,source,nativeRse:desktop?null:false}
 }
 
-// GP8 disables the Audio menu for all-MIDI files (including alphaTab
-// exports). Switch only the disposable rendering copy. A successful WAV
+// GP8 can omit MIDI tracks from mixed exports or disable the Audio menu on
+// all-MIDI scores. Switch only the disposable rendering copy. A successful WAV
 // is not proof that a particular instrument or effect chain was loaded.
 export function prepareNative(original,io){
   const bytes=io.gpif(original,{rseCopy:true})
@@ -152,6 +159,6 @@ function publishFull(r,bytes,scoreSha256,score,info){
 
 export function recoverScore(options,io,proof){
   const r=renderer('gp8',io)
-  return r.native(null,options,proof.kind,(bytes,score)=>publishFull(r,bytes,proof.originHash||hash(score),load(score),
+  return r.native(null,options,proof.kind,(bytes,score)=>publishFull(r,bytes,proof.originHash||hash(score),io.loadGp(score),
     {rseCopy:!!proof.originHash&&proof.originHash!==hash(score),renderInputSha256:hash(score)}),{...options,proof})
 }

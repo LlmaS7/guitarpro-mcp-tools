@@ -23,7 +23,8 @@ export function summary(s){
   return {title:s.title,artist:s.artist,bpm:s.tempo,bars:s.masterBars.length,
     tracks:s.tracks.map((t,i)=>({track:i+1,name:t.name,program:t.playbackInfo.program,
       percussion:t.staves.some(st=>st.isPercussion)||undefined,
-      staves:t.staves.map(st=>({tuning:st.tuning,capo:st.capo}))}))}
+      staves:t.staves.map(st=>({tuning:st.tuning,capo:st.capo,
+        ...(!st.isPercussion&&st.tuning.length?{tuningLowToHigh:st.tuning.toReversed()}:{})}))}))}
 }
 function pitch(t,st,n){
   if(!st.isPercussion) return {midi:n.realValue}
